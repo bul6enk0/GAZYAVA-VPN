@@ -9,9 +9,9 @@ from database import DB
 from parser import fetch_sub, parse_text, unwrap
 
 BG, CARD, ACCENT, BLUE, OK = "#0b0e19", "#151a2b", "#b3c3f0", "#3b82e0", "#52d6a4"
-QSS = f"""QMainWindow,QWidget#root{{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #1a2342,stop:0.55 {BG})}}
+QSS = f"""QWidget#unused{{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #1a2342,stop:0.55 {BG})}}
 QStackedWidget,QStackedWidget>QWidget{{background:transparent}}
-QWidget{{background:{BG};color:#e8ebf7;font-family:'Segoe UI Variable','Segoe UI';font-size:13px}}
+QWidget{{background:transparent;color:#e8ebf7;font-family:'Segoe UI Variable','Segoe UI';font-size:13px}}
 QLabel,QCheckBox{{background:transparent}}
 QPushButton,QLineEdit,QComboBox{{background:{CARD};border:0;border-radius:14px;padding:11px 14px}}
 QPushButton:hover{{background:#222a45}} QPushButton#main{{background:{BLUE};font-weight:600}}
@@ -21,7 +21,7 @@ QListWidget{{border:0;outline:0;background:transparent;padding:0}}
 QScrollArea,QScrollArea>QWidget>QWidget,Power,Graph,ServerCard,Toggle{{background:transparent}}
 QScrollBar:vertical{{background:transparent;width:6px}} QScrollBar::handle:vertical{{background:#333c60;border-radius:3px;min-height:30px}}
 QScrollBar::add-line,QScrollBar::sub-line,QScrollBar::add-page,QScrollBar::sub-page{{height:0;background:transparent}}
-QMenu{{background:{CARD};border:1px solid #2c3453;padding:6px}} QMenu::item{{padding:8px 18px}} QMenu::item:selected{{background:{BLUE}}}
+QMenu{{border-radius:12px;background:{CARD};border:1px solid #2c3453;padding:6px}} QMenu::item{{padding:8px 18px}} QMenu::item:selected{{background:{BLUE}}}
 QPushButton#main:hover{{background:#559aef}} QLineEdit:focus{{border:1px solid {BLUE}}}"""
 
 class Bridge(QObject):
@@ -68,7 +68,7 @@ def label(text="", style=""):
     return w
 
 def button(text, fn):
-    b = QPushButton(text); b.clicked.connect(lambda _: fn()); return b
+    b = SoftButton(text); b.clicked.connect(lambda _: fn()); return b
 
 NAMES = {"de": "german герман", "nl": "nether нидерланд голланд", "fi": "finland финлянд", "se": "sweden швеци",
          "us": "usa united states сша америк", "gb": "united kingdom britain британ англи", "fr": "france франц",
@@ -161,6 +161,96 @@ class Graph(QWidget):
         fill = QColor(BLUE); fill.setAlpha(70)
         p.setBrush(fill); p.setPen(QPen(QColor(ACCENT), 2)); p.drawPath(path)
 
+def mix(a, b, t):
+    a, b = QColor(a), QColor(b)
+    return QColor(*(int(x + (y - x) * t) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3])))
+
+def painter(widget):
+    p = QPainter(widget); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setPen(Qt.PenStyle.NoPen)
+    return p
+
+def tween(widget, attr, to, ms):
+    a = getattr(widget, "_anim", None)
+    if a: a.stop()
+    a = widget._anim = QVariantAnimation(widget, duration=ms)
+    a.setEasingCurve(QEasingCurve.Type.OutCubic)
+    a.setStartValue(float(getattr(widget, attr))); a.setEndValue(float(to))
+    a.valueChanged.connect(lambda v: (setattr(widget, attr, v), widget.update()))
+    a.start()
+
+class SoftButton(QPushButton):
+    glow = 0.0
+
+    def __init__(self, text):
+        super().__init__(text); self.setMinimumHeight(42); self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def enterEvent(self, e): tween(self, "glow", 1, 180)
+    def leaveEvent(self, e): tween(self, "glow", 0, 260)
+
+    def paintEvent(self, e):
+        p = painter(self); main = self.objectName() == "main"
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setBrush(mix(BLUE if main else CARD, "#5aa2f5" if main else "#273154", self.glow))
+        p.setPen(QPen(mix("#252d49", ACCENT, self.glow * 0.6), 1))
+        p.drawRoundedRect(r, 14, 14); p.setPen(QColor("#eef1fb"))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
+
+class Segmented(QWidget):
+    slide = 0.0
+
+    def __init__(self, items, changed):
+        super().__init__(); self.items, self.changed, self.index = items, changed, 0
+        self.setFixedHeight(46); self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def currentIndex(self): return self.index
+
+    def setCurrentIndex(self, i):
+        self.index = i; tween(self, "slide", i, 280)
+
+    def mousePressEvent(self, e):
+        i = max(0, min(int(e.position().x() * len(self.items) / self.width()), len(self.items) - 1))
+        self.setCurrentIndex(i); self.changed(i)
+
+    def paintEvent(self, e):
+        p = painter(self); w = (self.width() - 8) / len(self.items)
+        p.setBrush(QColor(CARD)); p.drawRoundedRect(QRectF(self.rect()), 23, 23)
+        p.setBrush(QColor(BLUE)); p.drawRoundedRect(QRectF(4 + self.slide * w, 4, w, 38), 19, 19)
+        for i, text in enumerate(self.items):
+            p.setPen(QColor("white" if i == self.index else "#8b93b5"))
+            p.drawText(QRectF(4 + i * w, 4, w, 38), Qt.AlignmentFlag.AlignCenter, text)
+
+class Shell(QWidget):
+    def paintEvent(self, e):
+        p = painter(self); r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        g = QLinearGradient(r.topLeft(), r.bottomLeft()); g.setColorAt(0, QColor("#1b2545")); g.setColorAt(0.55, QColor(BG))
+        p.setBrush(g); p.setPen(QPen(QColor(179, 195, 240, 60), 1.2)); p.drawRoundedRect(r, 26, 26)
+
+class TitleBar(QWidget):
+    def __init__(self, window):
+        super().__init__(); row = QHBoxLayout(self); row.setContentsMargins(0, 0, 0, 0); row.addStretch()
+        for text, fn in (("—", window.showMinimized), ("✕", window.close)):
+            b = button(text, fn); b.setFixedSize(38, 30); row.addWidget(b)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton: self.window().windowHandle().startSystemMove()
+
+def soft(menu):
+    menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+    menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    return menu
+
+def notify(parent, title, text, ask=False):
+    d = QDialog(parent); d.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+    d.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); d.setFixedWidth(360)
+    outer = QVBoxLayout(d); outer.setContentsMargins(0, 0, 0, 0); box = Shell(); outer.addWidget(box)
+    lay = QVBoxLayout(box); lay.setContentsMargins(22, 22, 22, 18); lay.setSpacing(14)
+    lay.addWidget(label(title, "font-size:17px;font-weight:700"))
+    body = label(); body.setTextFormat(Qt.TextFormat.PlainText); body.setText(str(text)); lay.addWidget(body)
+    row = QHBoxLayout(); lay.addLayout(row)
+    if ask: row.addWidget(button("Позже", d.reject))
+    ok = button("Установить" if ask else "Понятно", d.accept); ok.setObjectName("main"); row.addWidget(ok)
+    return d.exec() == 1
+
 class App(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -170,12 +260,12 @@ class App(QMainWindow):
         if self.db.get("blocked"): self.block(False)
         if self.db.get("proxy_on"): cm.system_proxy(False); self.db.set("proxy_on", False)
         icon = QIcon(str(cm.RES / "logo.png"))
-        self.setWindowTitle("ГАЗЯВА VPN"); self.setWindowIcon(icon); self.resize(440, min(880, QApplication.primaryScreen().availableGeometry().height() - 50))
-        root = QWidget(objectName="root"); outer = QVBoxLayout(root); self.setCentralWidget(root)
+        self.setWindowTitle("ГАЗЯВА VPN"); self.setWindowIcon(icon); self.setWindowFlags(Qt.WindowType.FramelessWindowHint); self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(440, min(880, QApplication.primaryScreen().availableGeometry().height() - 50))
+        root = Shell(); outer = QVBoxLayout(root); self.setCentralWidget(root)
+        outer.setContentsMargins(14, 12, 14, 14); outer.addWidget(TitleBar(self))
         self.stack = QStackedWidget(); outer.addWidget(self.stack)
-        nav = QHBoxLayout(); outer.addLayout(nav); self.nav = []
-        for i, t in enumerate(("Главная", "Серверы", "Настройки")):
-            b = button(t, lambda i=i: self.go(i)); b.setObjectName("nav"); b.setCheckable(True); nav.addWidget(b); self.nav.append(b)
+        self.nav = Segmented(["Главная", "Серверы", "Настройки"], self.go); outer.addWidget(self.nav)
 
         home = self.page()
         top = QHBoxLayout(); home.addLayout(top)
@@ -212,8 +302,8 @@ class App(QMainWindow):
         page.addWidget(label("Правая кнопка: избранное, удалить подписку", "color:#7f87a8"))
 
         page = self.page()
-        self.mode = QComboBox(); self.mode.addItems(["Системный прокси", "TUN-режим (весь трафик)"])
-        self.mode.setCurrentIndex(self.db.get("mode", 0)); self.mode.currentIndexChanged.connect(lambda i: self.db.set("mode", i))
+        self.mode = Segmented(["Системный прокси", "TUN-режим"], lambda i: self.db.set("mode", i))
+        self.mode.setCurrentIndex(self.db.get("mode", 0))
         page.addWidget(self.mode)
         for key, text in (("bypass", "Российские сайты напрямую"), ("ads", "Блокировать рекламу"), ("kill", "Kill Switch"),
                           ("failover", "Менять сервер при сбое"), ("auto", "Подключаться при запуске к быстрейшему"),
@@ -225,7 +315,7 @@ class App(QMainWindow):
         page.addWidget(button(f"Проверить обновления (версия {updater.VERSION})", lambda: self.check_update(True)))
         page.addWidget(button("Открыть лог ядра", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(cm.DATA / "core.log")))))
         page.addWidget(label("Режим и маршруты применяются при следующем подключении", "color:#7f87a8")); page.addStretch()
-        self.tray = QSystemTrayIcon(icon, self); menu = QMenu()
+        self.tray = QSystemTrayIcon(icon, self); menu = soft(QMenu())
         for t, f in (("Открыть", self.showNormal), ("Подключить / отключить", self.toggle), ("Выход", self.quit)):
             menu.addAction(t).triggered.connect(lambda _, f=f: f())
         self.tray.setContextMenu(menu); self.tray.show()
@@ -256,14 +346,14 @@ class App(QMainWindow):
     def check_update(self, manual=False):
         def done(r, error):
             if r: self.offer(r)
-            elif manual: QMessageBox.information(self, "Обновления", error or ("У вас последняя версия" if updater.REPO else "Источник обновлений не настроен"))
+            elif manual: notify(self, "Обновления", error or ("У вас последняя версия" if updater.REPO else "Источник обновлений не настроен"))
         self.bg(updater.check, done)
 
     def offer(self, release):
         tag, url, digest, notes = release
-        if QMessageBox.question(self, "Обновление", f"Доступна версия {tag}\n\n{notes[:600]}\n\nУстановить?") != QMessageBox.StandardButton.Yes: return
+        if not notify(self, "Обновление", f"Доступна версия {tag}\n\n{notes[:600]}\n\nУстановить?", True): return
         def done(new, error):
-            if error: return QMessageBox.warning(self, "Обновление", error)
+            if error: return notify(self, "Обновление", error)
             self.disconnect_vpn(); lock.unlock()
             updater.apply(new); self.quit()
         self.result.setText("Скачиваю обновление...")
@@ -277,7 +367,7 @@ class App(QMainWindow):
 
     def go(self, i):
         self.stack.setCurrentIndex(i)
-        for n, b in enumerate(self.nav): b.setChecked(n == i)
+        self.nav.setCurrentIndex(i)
         w = self.stack.currentWidget(); effect = QGraphicsOpacityEffect(w); w.setGraphicsEffect(effect)
         a = QPropertyAnimation(effect, b"opacity", w); a.setDuration(200); a.setStartValue(0.0); a.setEndValue(1.0)
         a.finished.connect(lambda: w.setGraphicsEffect(None)); a.start()
@@ -316,7 +406,7 @@ class App(QMainWindow):
     def server_menu(self, pos):
         item = self.list.itemAt(pos)
         if not item: return
-        s = item.data(Qt.ItemDataRole.UserRole); menu = QMenu(self)
+        s = item.data(Qt.ItemDataRole.UserRole); menu = soft(QMenu(self))
         star, drop = menu.addAction("В избранное / убрать"), menu.addAction("Удалить подписку с этим сервером")
         chosen = menu.exec(self.list.mapToGlobal(pos))
         if chosen == star: self.db.set("fav", list(set(self.db.get("fav", [])) ^ {str(s["out"])}))
@@ -340,7 +430,7 @@ class App(QMainWindow):
             return errors
         def done(errors, error):
             self.refresh()
-            if errors or error: QMessageBox.warning(self, "Подписка не загрузилась", error or "\n".join(errors))
+            if errors or error: notify(self, "Подписка не загрузилась", error or "\n".join(errors))
             if then: then()
         self.bg(work, done)
 
@@ -352,7 +442,7 @@ class App(QMainWindow):
             self.add_local(text, f"key:{time.time()}", "Мой ключ")
         else:
             try: self.load([unwrap(u) for u in text.split()])
-            except ValueError as e: return QMessageBox.warning(self, "Ссылка", str(e))
+            except ValueError as e: return notify(self, "Ссылка", str(e))
         self.url.clear()
 
     def update_subs(self, then=None):
@@ -364,7 +454,7 @@ class App(QMainWindow):
             if not found: raise ValueError("ключи не найдены")
             self.db.save_sub(key, title, "", found); self.refresh()
         except Exception as e:
-            QMessageBox.warning(self, "Импорт", f"Не удалось импортировать: {e}")
+            notify(self, "Импорт", f"Не удалось импортировать: {e}")
 
     def import_file(self):
         path = QFileDialog.getOpenFileName(self, "Импорт", "", "Конфиги (*.json *.conf *.txt)")[0]
@@ -416,7 +506,7 @@ class App(QMainWindow):
             raise error
         def done(used, error):
             if error:
-                self.disconnect_vpn(); return QMessageBox.warning(self, "Подключение", error)
+                self.disconnect_vpn(); return notify(self, "Подключение", error)
             self.db.set("server", used); self.refresh()
             self.power.state, self.since = 2, time.time()
             self.db.set("proxy_on", not tun)
@@ -484,6 +574,7 @@ if __name__ == "__main__":
     app.setQuitOnLastWindowClosed(False)
     lock = QLockFile(QDir.tempPath() + "/gazyava.lock")
     if not lock.tryLock(100): sys.exit()
-    window = App(); window.show()
+    window = App(); window.setWindowOpacity(0); window.show()
+    intro = QPropertyAnimation(window, b"windowOpacity"); intro.setDuration(350); intro.setStartValue(0.0); intro.setEndValue(1.0); intro.start()
     app.commitDataRequest.connect(lambda _: window.disconnect_vpn())
     sys.exit(app.exec())

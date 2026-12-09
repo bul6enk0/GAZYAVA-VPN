@@ -1,4 +1,6 @@
 """Subscription parsing. Invalid records remain visible; no global parser state."""
+from external_protocols import ovpn_profile, xhttp_settings
+
 import base64
 import binascii
 import copy
@@ -104,6 +106,8 @@ def normalize_outbound(raw):
         out.pop(key, None)
     if kind != 'wireguard':
         out.pop('name', None)
+    if kind == 'openvpn':
+        return ovpn_profile(out.get('profile'))
     if kind not in SUPPORTED:
         raise ValueError('Протокол не поддерживается клиентом с ядром 1.12.12')
     if out.get('detour'):
@@ -175,6 +179,8 @@ def normalize_outbound(raw):
             raise ValueError('V2Ray transport не поддерживается для этого протокола')
         if tr.get('type') in ('tcp', 'raw'):
             out.pop('transport', None)
+        elif tr.get('type') == 'xhttp':
+            tr['settings'] = xhttp_settings(tr.get('settings', {}))
         elif tr.get('type') not in ('ws', 'grpc', 'http', 'httpupgrade', 'quic'):
             raise ValueError('Транспорт не поддерживается: ' + str(tr.get('type'))[:32])
     elif 'transport' in out:
@@ -294,7 +300,17 @@ def transport(o, q):
     hosts = as_list(q.get('host'))
     host = hosts[0] if hosts else ''
     path = q.get('path') or '/'
-    if kind == 'ws':
+    if kind in ('xhttp', 'splithttp'):
+        settings = dict(q.get('xhttpSettings') or {})
+        extra = q.get('extra') or {}
+        if isinstance(extra, str):
+            extra = json.loads(extra)
+        settings.update(extra)
+        for key in ('mode', 'host', 'path'):
+            if q.get(key):
+                settings[key] = q[key]
+        o['transport'] = {'type': 'xhttp', 'settings': xhttp_settings(settings)}
+    elif kind == 'ws':
         headers = dict(q.get('headers') or {})
         if host:
             headers = {k:v for k,v in headers.items() if k.lower() != 'host'}
@@ -388,7 +404,7 @@ def parse_link(link):
     if scheme == 'happ' and rest.lower().startswith('crypt'):
         raise ValueError('Зашифрованный Happ: нужна обычная HTTPS-подписка')
     if scheme == 'openvpn':
-        raise ValueError('OpenVPN не поддерживается sing-box')
+        raise ValueError('OpenVPN: импортируйте профиль .ovpn с встроенными сертификатами')
     if scheme == 'vmess' and '@' not in rest:
         j = json.loads(b64(unquote(rest)))
         o = {'type': 'vmess', 'server': j.get('add'), 'server_port': j.get('port'), 'uuid': j.get('id'),
@@ -585,6 +601,8 @@ def xray_records(o, remarks=''):
          'headers': tr.get('headers'), 'serviceName': tr.get('serviceName'), 'multiMode': tr.get('multiMode'),
          'headerType': (tr.get('header') or {}).get('type'), 'method': tr.get('method'), 'maxEarlyData': tr.get('maxEarlyData'),
          'earlyDataHeaderName': tr.get('earlyDataHeaderName')}
+    if network in ('xhttp', 'splithttp'):
+        q['xhttpSettings'] = tr
     result = []
     for n in settings.get('vnext') or settings.get('servers') or [settings]:
         for u in n.get('users') or [n]:
@@ -706,8 +724,12 @@ def parse_text(text, depth=0):
             return [wireguard_conf(text)]
         except Exception as e:
             return [invalid('WireGuard', 'wireguard', safe_reason(e), text)]
-    if re.search(r'(?im)^\s*(client|dev tun|remote\s+|<ca>)', text) and '://' not in text:
-        return [invalid('OpenVPN', 'openvpn', 'OpenVPN не поддерживается sing-box', text)]
+    if re.search(r'(?im)^\s*(?:client\s*$|dev\s+tun\s*$|remote\s+[^\s]+|<ca>)', text):
+        try:
+            out = ovpn_profile(text)
+            return [server('OpenVPN · ' + out['server'], out)]
+        except ValueError as exc:
+            return [invalid('OpenVPN', 'openvpn', safe_reason(exc), text)]
     if text.startswith(('{', '[')):
         try:
             return json_records(json.loads(text))
@@ -749,17 +771,27 @@ def unwrap(url):
     raise ValueError('Это не ссылка на подписку')
 
 
-def fetch_sub(url):
+def fetch_sub(url, cancel=None):
     url = unwrap(url)
     hwid = hashlib.sha256(str(uuid.getnode()).encode()).hexdigest()[:32]
     error = 'Пустой ответ'
     fallback = None
     for agent in ('Happ/3.0', 'v2rayN/7.0', 'sing-box/' + CORE_VERSION):
         for opener in (urllib.request.build_opener(urllib.request.ProxyHandler({})), urllib.request.build_opener()):
+            if cancel and cancel.is_set():
+                raise ValueError('Загрузка отменена')
             try:
                 req = urllib.request.Request(url, headers={'User-Agent': agent, 'x-hwid': hwid, 'x-device-os': 'Windows'})
                 with opener.open(req, timeout=15) as r:
-                    body, h = r.read(MAX_BODY+1), r.headers
+                    h = r.headers
+                    body = bytearray()
+                    while len(body) <= MAX_BODY:
+                        if cancel and cancel.is_set():
+                            raise ValueError('Загрузка отменена')
+                        chunk = r.read1(min(65536, MAX_BODY + 1 - len(body)))
+                        if not chunk:
+                            break
+                        body.extend(chunk)
                 if len(body) > MAX_BODY:
                     raise ValueError('Подписка слишком большая')
                 decoded = body.decode('utf-8-sig', 'replace')

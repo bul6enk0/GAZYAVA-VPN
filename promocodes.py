@@ -11,7 +11,10 @@ from PyQt6.QtGui import (QColor, QPainter, QPainterPath, QPen, QPolygonF, QFont,
 from PyQt6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                              QGraphicsOpacityEffect)
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
-from theme import Shell, button, label, painter, rounded, color
+from PyQt6.QtMultimedia import QSoundEffect
+from core_manager import RES
+from studio import Artwork, add_sketch
+from theme import dialog, Shell, button, label, painter, rounded, color
 
 LINKS = {
     'improv': 'https://ru.wikipedia.org/wiki/' + quote('Импровизаторы_(телешоу)'),
@@ -20,6 +23,8 @@ LINKS = {
     'citrus': 'https://bul6enko.s-ul.eu/8pSoI88p',
 }
 ALIASES = {
+    'dayyakav':'dayyakav', 'invite':'invite', '1nv1te':'invite', 'posha':'posha',
+    'kepochkaa13':'cap', 'кепочка13':'cap', 'dragonhud':'sketch', 'asperlove':'voice',
     'kom14no':'watermark', 'nekom14no':'unwatermark', 'skyhous':'shutdown', 'dimadarnisk':'shutdown',
     'viilikk':'trade', 'om3galuuul':'concert', 'reedgn':'vietnam', 'sbrm13':'hair', 'sbrm':'hair',
     'gasvvv':'tractor', 'yqmova':'fuggler', 'ovik':'fuggler', 'prymlan':'blackout',
@@ -83,6 +88,24 @@ def hair_painter(p,rect):
                   ([(34,31),(49,18),(83,15),(98,27),(75,30),(57,41),(46,42)],'#dc6547')]:
         poly(p,pts,c)
     p.restore()
+
+
+class Cap(QWidget):
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(6,1,55,33)
+
+    def paintEvent(self,event):
+        p=painter(self)
+        p.rotate(-8)
+        path=QPainterPath()
+        path.moveTo(6,24)
+        path.cubicTo(5,2,34,2,37,23)
+        path.closeSubpath()
+        p.fillPath(path,QColor('#8399c5'))
+        poly(p,[(5,24),(37,22),(46,26),(30,28),(3,26)],'#495f8a')
+        text(p,12,7,17,15,'G',8,'#f2f0e9',True)
 
 
 class Watermark(QWidget):
@@ -235,6 +258,39 @@ class Promocodes(QObject):
         super().__init__(window); self.window=window; self.root=root; self.power=power; self.quit_fn=quit_fn; self.scenes=[]; self.dialogs=[]
         self.mark=Watermark(root); self.root.installEventFilter(self); self.place(); self.network=QNetworkAccessManager(self)
         power.hair_painter=hair_painter
+        self.chime = self.sound(self, 'chime', False)
+        self.cap = Cap(self.window)
+        self.cap.hide()
+    def recognizes(self, code):
+        return code.strip().casefold() in ALIASES
+
+    def sound(self, parent, name, loop):
+        effect = QSoundEffect(parent)
+        effect.setSource(QUrl.fromLocalFile(str(RES / 'assets' / (name + '.wav'))))
+        effect.setVolume(.48)
+        effect.setMuted(not self.window.db.get('promo_sound', True))
+        if loop:
+            effect.setLoopCount(-2)
+        return effect
+
+    def set_sound(self, enabled):
+        self.window.db.set('promo_sound', enabled)
+        for effect in self.window.findChildren(QSoundEffect):
+            effect.setMuted(not enabled)
+
+    def artwork(self, kind):
+        title = {'dayyakav':'Золотой мост', 'invite':'VULTURES', 'posha':'Последний кадр'}[kind]
+        body = 'После отсчёта VPN-клиент закроется. Закройте эту сцену для отмены.' if kind == 'posha' else ''
+        d, layout = self.card(title, body)
+        art = Artwork(kind,d)
+        layout.addWidget(art)
+        if kind == 'posha':
+            art.finished.connect(self.quit_fn)
+        track = self.sound(d, 'vultures' if kind == 'invite' else 'ambient' if kind == 'dayyakav' else 'suspense', True)
+        track.play()
+        d.finished.connect(lambda _: (art.timer.stop(), track.stop()))
+        self.show(d)
+
     def place(self):
         self.mark.move(max(0,self.root.width()-self.mark.width()-14),max(0,self.root.height()-self.mark.height()-65))
         for scene in self.scenes: scene.setGeometry(self.root.rect())
@@ -242,6 +298,7 @@ class Promocodes(QObject):
         if obj is self.root and e.type()==QEvent.Type.Resize: self.place()
         return super().eventFilter(obj,e)
     def reset(self):
+        self.chime.stop(); self.cap.hide()
         self.mark.set_visible(False); self.power.hair=False; self.power.update()
         for scene in list(self.scenes): scene.close_scene()
         for d in list(self.dialogs): d.close()
@@ -321,9 +378,28 @@ class Promocodes(QObject):
     def apply(self,code):
         kind=ALIASES.get(code.strip().casefold())
         if not kind: return 'Промокод не найден'
-        if kind=='watermark': self.mark.set_visible(True)
+        if kind in ('dayyakav','invite','posha'):
+            self.artwork(kind)
+            return 'Эффект активирован'
+        self.chime.play()
+        if kind=='cap':
+            self.cap.setVisible(self.cap.isHidden())
+            self.cap.raise_()
+        elif kind in ('voice','sketch'):
+            d, layout = self.card('Голосовая студия' if kind == 'voice' else 'Рисовальщик')
+            if kind == 'voice':
+                from voice import Voice
+                studio = Voice(d)
+                layout.addWidget(studio)
+                d.finished.connect(lambda _: studio.stop())
+            else:
+                add_sketch(d, layout)
+            self.show(d)
+        elif kind=='watermark': self.mark.set_visible(True)
         elif kind=='unwatermark': self.mark.set_visible(False)
-        elif kind=='shutdown': force_shutdown()
+        elif kind=='shutdown':
+            if dialog(self.window,'Выключение Windows','Сохраните открытые документы. Выключить компьютер сейчас?',True,'Выключить','Отмена'):
+                force_shutdown()
         elif kind=='hair': self.power.hair=not self.power.hair; self.power.update()
         elif kind=='vietnam': self.power.hair=True; self.power.update(); self.scene(kind,3.8)
         elif kind=='trade': self.fake_trade()

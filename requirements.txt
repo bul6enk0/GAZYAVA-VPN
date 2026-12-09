@@ -1,3 +1,4 @@
 PyQt6>=6.6,<7
 pyinstaller>=6.11,<7
 pillow
+numpy>=1.26,<3

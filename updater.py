@@ -1,7 +1,7 @@
 import hashlib, json, os, subprocess, sys, urllib.request
 from pathlib import Path
 
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 REPO = "bul6enk0/GAZYAVA-VPN"
 
 def num(v): return tuple(int(x) for x in v.lstrip("v").split("."))

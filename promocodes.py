@@ -308,16 +308,8 @@ class Promocodes(QObject):
             except (TypeError,RuntimeError): pass
             done()
         reply.readyRead.connect(read); reply.finished.connect(finish)
-    def confirm_shutdown(self):
-        if self.window.quit_requested or self._shutdown_pending: return False
-        if sys.platform != 'win32':
-            QMessageBox.warning(self.window,'Выключение Windows','Эта функция доступна только в Windows.')
-            return False
-        answer=QMessageBox.question(self.window,'Выключение компьютера',
-            'После обратного отсчёта Windows действительно выключится. Сохраните открытые документы. Продолжить?',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        return answer == QMessageBox.StandardButton.Yes
+    def can_shutdown(self):
+        return sys.platform == 'win32' and not self.window.quit_requested and not self._shutdown_pending
 
     def shutdown_windows(self):
         if self.window.quit_requested or self._shutdown_pending or sys.platform != 'win32': return
@@ -339,7 +331,7 @@ class Promocodes(QObject):
         self.window.bg(work,done)
 
     def shutdown_countdown(self):
-        if not self.confirm_shutdown(): return
+        if not self.can_shutdown(): return
         d,lay=self.card('Выключение компьютера','Windows будет выключена. Esc или кнопка отменят действие.')
         counter=label('5','title'); counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
         counter.setStyleSheet('font-size:48px;font-weight:700;color:#e07878;')
@@ -360,7 +352,7 @@ class Promocodes(QObject):
         d.finished.connect(lambda _:self.extra.stop())
 
     def upgrade(self):
-        d,lay=self.card('GAZYAVA • Upgrade','WIN — выход из VPN-клиента. LOSE — выключение Windows после подтверждения.')
+        d,lay=self.card('GAZYAVA • Upgrade','WIN — выход из VPN-клиента. LOSE — выключение Windows.')
         wheel=Roulette(d); lay.addWidget(wheel); status=label('50 / 50','muted',True); lay.addWidget(status)
         def ended(win):
             status.setText('WIN • Приложение закроется' if win else 'LOSE • Выключение компьютера')
@@ -373,9 +365,12 @@ class Promocodes(QObject):
             a=QTimer(d); a.setSingleShot(True); a.timeout.connect(close_and_run); d.finished.connect(lambda _:a.stop()); a.start(1100)
         def start(): spin.setEnabled(False); wheel.spin(ended)
         spin=button('Крутить',start,'primary'); lay.addWidget(spin); self.show(d)
-    def apply(self,code):
+    def apply(self,code,*,allow_shutdown=False):
         kind=ALIASES.get(code.strip().casefold())
         if not kind: return 'Промокод не найден'
+        if kind in ('shutdown','upgrade','posha'):
+            if not allow_shutdown: return 'Активируйте код на вкладке «Коды», ознакомившись с предупреждением.'
+            if not self.can_shutdown(): return 'Выключение недоступно: Windows не готова к действию.'
         if kind=='shutdown':
             self.shutdown_countdown(); return 'Промокод активирован'
         if kind in EXTRA_ALIASES.values():

@@ -164,7 +164,10 @@ class App(QMainWindow):
         lay.addWidget(label('Секретная комната','hero'))
         intro=label('Пасхалки, визуальные сцены и звук.','muted'); intro.setWordWrap(True); lay.addWidget(intro)
         panel=frame(); lay.addWidget(panel)
-        promo=QVBoxLayout(panel); a=row(); self.promo_input=QLineEdit(); self.promo_input.setPlaceholderText('Введите код'); self.promo_input.returnPressed.connect(self.apply_promo); a.addWidget(self.promo_input,1); a.addWidget(button('Активировать',self.apply_promo,'primary')); promo.addLayout(a)
+        promo=QVBoxLayout(panel)
+        self.promo_warning=label('Некоторые коды реально выключают ПК. Сохраните открытые файлы. Активируя код, вы разрешаете этот эффект без отдельного подтверждения.','muted')
+        self.promo_warning.setWordWrap(True); promo.addWidget(self.promo_warning)
+        a=row(); self.promo_input=QLineEdit(); self.promo_input.setPlaceholderText('Введите код'); self.promo_input.returnPressed.connect(self.apply_promo); a.addWidget(self.promo_input,1); a.addWidget(button('Активировать',self.apply_promo,'primary')); promo.addLayout(a)
         self.promo_status=label('Секретные пасхалки GAZYAVA','muted'); self.promo_status.setWordWrap(True); promo.addWidget(self.promo_status); promo.addWidget(button('Сбросить эффекты',self.reset_promos))
         self.promo_sound=Toggle('Звуковые эффекты',bool(self.db.get('promo_sound',True))); self.promo_sound.toggled.connect(self.set_promo_sound); lay.addWidget(self.promo_sound)
         lay.addStretch()
@@ -649,7 +652,9 @@ class App(QMainWindow):
         else: self.result.setText('Лог появится после запуска ядра.')
 
     def apply_promo(self):
-        try: self.promo_status.setText(self.promos.apply(self.promo_input.text()))
+        # System effects are authorized only by an explicit activation on the visible Codes page.
+        if self.stack.currentIndex()!=3 or not self.promo_warning.isVisible() or self.quit_requested: return
+        try: self.promo_status.setText(self.promos.apply(self.promo_input.text(),allow_shutdown=True))
         except Exception as e: self.promo_status.setText('Ошибка эффекта: '+str(e)[:200])
         self.promo_input.clear()
     def reset_promos(self): self.promos.reset(); self.promo_status.setText('Эффекты сброшены')

@@ -114,7 +114,7 @@ class Extra:
             l.addLayout(r); o.show(d); return
         if kind=='voice': self.voice(); return
         if kind=='posha':
-            if not o.confirm_shutdown(): return
+            if not o.can_shutdown(): return
             d=QDialog(o.window)
             d.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             d.setWindowFlags(Qt.WindowType.Dialog|Qt.WindowType.FramelessWindowHint)

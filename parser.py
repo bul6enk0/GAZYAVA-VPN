@@ -1,6 +1,4 @@
 """Subscription parsing. Invalid records remain visible; no global parser state."""
-from external_protocols import ovpn_profile, xhttp_settings
-
 import base64
 import binascii
 import copy
@@ -99,6 +97,12 @@ def normalize_utls(value):
 
 def normalize_outbound(raw):
     """Same normalization for imported and already persisted server objects."""
+    if raw.get('type') == 'openvpn':
+        from openvpn_backend import normalize
+        return normalize(raw['profile'])
+    if raw.get('type') == 'xhttp':
+        from xray_backend import normalize
+        return normalize(raw)
     out = normalize_native(copy.deepcopy(raw))
     out.pop('tag', None)
     kind = out.get('type')
@@ -106,8 +110,6 @@ def normalize_outbound(raw):
         out.pop(key, None)
     if kind != 'wireguard':
         out.pop('name', None)
-    if kind == 'openvpn':
-        return ovpn_profile(out.get('profile'))
     if kind not in SUPPORTED:
         raise ValueError('Протокол не поддерживается клиентом с ядром 1.12.12')
     if out.get('detour'):
@@ -179,8 +181,6 @@ def normalize_outbound(raw):
             raise ValueError('V2Ray transport не поддерживается для этого протокола')
         if tr.get('type') in ('tcp', 'raw'):
             out.pop('transport', None)
-        elif tr.get('type') == 'xhttp':
-            tr['settings'] = xhttp_settings(tr.get('settings', {}))
         elif tr.get('type') not in ('ws', 'grpc', 'http', 'httpupgrade', 'quic'):
             raise ValueError('Транспорт не поддерживается: ' + str(tr.get('type'))[:32])
     elif 'transport' in out:
@@ -300,17 +300,7 @@ def transport(o, q):
     hosts = as_list(q.get('host'))
     host = hosts[0] if hosts else ''
     path = q.get('path') or '/'
-    if kind in ('xhttp', 'splithttp'):
-        settings = dict(q.get('xhttpSettings') or {})
-        extra = q.get('extra') or {}
-        if isinstance(extra, str):
-            extra = json.loads(extra)
-        settings.update(extra)
-        for key in ('mode', 'host', 'path'):
-            if q.get(key):
-                settings[key] = q[key]
-        o['transport'] = {'type': 'xhttp', 'settings': xhttp_settings(settings)}
-    elif kind == 'ws':
+    if kind == 'ws':
         headers = dict(q.get('headers') or {})
         if host:
             headers = {k:v for k,v in headers.items() if k.lower() != 'host'}
@@ -404,7 +394,7 @@ def parse_link(link):
     if scheme == 'happ' and rest.lower().startswith('crypt'):
         raise ValueError('Зашифрованный Happ: нужна обычная HTTPS-подписка')
     if scheme == 'openvpn':
-        raise ValueError('OpenVPN: импортируйте профиль .ovpn с встроенными сертификатами')
+        raise ValueError('OpenVPN: импортируйте обычный файл .ovpn или его текст')
     if scheme == 'vmess' and '@' not in rest:
         j = json.loads(b64(unquote(rest)))
         o = {'type': 'vmess', 'server': j.get('add'), 'server_port': j.get('port'), 'uuid': j.get('id'),
@@ -461,6 +451,9 @@ def parse_link(link):
     o = {'server': host, 'server_port': u.port or 443}
     if scheme in ('hy2', 'hysteria2', 'hysteria', 'hy', 'tuic') and str(q.get('security') or 'tls').lower() != 'tls':
         raise ValueError('QUIC-протокол требует TLS; Reality не поддерживается')
+    if scheme == 'vless' and str(q.get('type','')).lower() in ('xhttp','splithttp'):
+        from xray_backend import from_link
+        return server(name,from_link(host,u.port or 443,user,q,normalize_utls))
     if scheme in ('vless', 'vmess'):
         o.update(type=scheme, uuid=user)
         if scheme == 'vless' and q.get('encryption') not in (None, '', 'none'):
@@ -592,6 +585,17 @@ def xray_records(o, remarks=''):
     sec = st.get('security') or 'none'
     t = st.get(sec + 'Settings') or {}
     network = st.get('network') or 'tcp'
+    if kind=='vless' and network in ('xhttp','splithttp'):
+        from xray_backend import normalize
+        result=[]
+        stream=dict(st,network='xhttp',xhttpSettings=st.get('xhttpSettings') or st.get('splithttpSettings') or {})
+        if sec=='reality':
+            reality=dict(stream.get('realitySettings') or {}); reality['publicKey']=reality.get('publicKey') or reality.get('password'); reality.pop('password',None); stream['realitySettings']=reality
+        for n in settings.get('vnext') or []:
+            for u in n.get('users') or []:
+                try: result.append(server(remarks or o.get('tag'),normalize({'type':'xhttp','server':n.get('address'),'server_port':n.get('port'),'uuid':u.get('id'),'encryption':u.get('encryption','none'),'flow':u.get('flow',''),'stream':stream})))
+                except Exception as e: result.append(invalid(remarks,'xhttp',safe_reason(e),o))
+        return result
     tr = st.get(network + 'Settings') or st.get('tcpSettings') or {} if network in ('tcp', 'raw') else st.get(network + 'Settings') or {}
     headers = tr.get('headers') or {}
     header_host = next((v for k,v in headers.items() if k.lower() == 'host'), None)
@@ -601,8 +605,6 @@ def xray_records(o, remarks=''):
          'headers': tr.get('headers'), 'serviceName': tr.get('serviceName'), 'multiMode': tr.get('multiMode'),
          'headerType': (tr.get('header') or {}).get('type'), 'method': tr.get('method'), 'maxEarlyData': tr.get('maxEarlyData'),
          'earlyDataHeaderName': tr.get('earlyDataHeaderName')}
-    if network in ('xhttp', 'splithttp'):
-        q['xhttpSettings'] = tr
     result = []
     for n in settings.get('vnext') or settings.get('servers') or [settings]:
         for u in n.get('users') or [n]:
@@ -724,12 +726,11 @@ def parse_text(text, depth=0):
             return [wireguard_conf(text)]
         except Exception as e:
             return [invalid('WireGuard', 'wireguard', safe_reason(e), text)]
-    if re.search(r'(?im)^\s*(?:client\s*$|dev\s+tun\s*$|remote\s+[^\s]+|<ca>)', text):
+    if re.search(r'(?im)^\s*(?:client\s*$|dev\s+tun\s*$|remote\s+|<ca>)', text) and not re.search(r'(?im)^\s*[a-z][\w+.-]*://',text):
         try:
-            out = ovpn_profile(text)
-            return [server('OpenVPN · ' + out['server'], out)]
-        except ValueError as exc:
-            return [invalid('OpenVPN', 'openvpn', safe_reason(exc), text)]
+            from openvpn_backend import normalize
+            out=normalize(text); return [server('OpenVPN • '+out['server'],out)]
+        except Exception as e: return [invalid('OpenVPN','openvpn',safe_reason(e),text)]
     if text.startswith(('{', '[')):
         try:
             return json_records(json.loads(text))
@@ -771,27 +772,17 @@ def unwrap(url):
     raise ValueError('Это не ссылка на подписку')
 
 
-def fetch_sub(url, cancel=None):
+def fetch_sub(url):
     url = unwrap(url)
     hwid = hashlib.sha256(str(uuid.getnode()).encode()).hexdigest()[:32]
     error = 'Пустой ответ'
     fallback = None
     for agent in ('Happ/3.0', 'v2rayN/7.0', 'sing-box/' + CORE_VERSION):
         for opener in (urllib.request.build_opener(urllib.request.ProxyHandler({})), urllib.request.build_opener()):
-            if cancel and cancel.is_set():
-                raise ValueError('Загрузка отменена')
             try:
                 req = urllib.request.Request(url, headers={'User-Agent': agent, 'x-hwid': hwid, 'x-device-os': 'Windows'})
                 with opener.open(req, timeout=15) as r:
-                    h = r.headers
-                    body = bytearray()
-                    while len(body) <= MAX_BODY:
-                        if cancel and cancel.is_set():
-                            raise ValueError('Загрузка отменена')
-                        chunk = r.read1(min(65536, MAX_BODY + 1 - len(body)))
-                        if not chunk:
-                            break
-                        body.extend(chunk)
+                    body, h = r.read(MAX_BODY+1), r.headers
                 if len(body) > MAX_BODY:
                     raise ValueError('Подписка слишком большая')
                 decoded = body.decode('utf-8-sig', 'replace')

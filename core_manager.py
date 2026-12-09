@@ -14,9 +14,8 @@ import tempfile
 import threading
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
-from external_protocols import xray_config, ovpn_profile
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 from pathlib import Path
 
@@ -95,6 +94,8 @@ def outbound(srv, tag):
     if srv.get('error'):
         raise ValueError(srv['error'])
     out = normalize_outbound(srv['out'])
+    if out['type'] in ('xhttp','openvpn'):
+        raise ValueError('External backend required: '+out['type'])
     out.update(tag=tag)
     # Imported resolver tags refer to the foreign config; use the local bootstrap.
     out.pop('domain_resolver', None)
@@ -156,8 +157,29 @@ def write_json(path, data):
     temp.replace(path)
 
 
-def check_config(path, directory=DATA):
-    r = run(executable(), 'check', '-c', str(path), '-D', str(directory), timeout=30)
+def check_config(path, directory=DATA, cancel=None):
+    args = (executable(), 'check', '-c', str(path), '-D', str(directory))
+    if cancel is None:
+        r = run(*args, timeout=30)
+    else:
+        if cancel.is_set(): raise RuntimeError('Подключение отменено')
+        proc = subprocess.Popen(args, creationflags=NOWIN, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 30
+        try:
+            while True:
+                if cancel.is_set(): raise RuntimeError('Подключение отменено')
+                if time.monotonic() >= deadline: raise subprocess.TimeoutExpired(args, 30)
+                try:
+                    stdout, stderr = proc.communicate(timeout=.15)
+                    r = subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            try: stop_process(proc)
+            finally:
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None: pipe.close()
     if r.returncode:
         raise RuntimeError('sing-box check: ' + result_text(r)[-1800:])
 
@@ -242,24 +264,33 @@ def autostart(on):
 
 
 def cleanup_orphans():
-    """Stop only sing-box instances using this app's exact config paths."""
+    """Stop only core instances using this app-owned config paths."""
     base = str(DATA).replace("'", "''")
     script = r"""
 $ErrorActionPreference='Stop'
 $base='BASE_PATH'
 $main=Join-Path $base 'config.json'
 $probe=Join-Path $base 'probe-'
-Get-CimInstance Win32_Process -Filter "Name='sing-box.exe' OR Name='xray.exe' OR Name='openvpn.exe'" | ForEach-Object {
+Get-CimInstance Win32_Process -Filter "Name='sing-box.exe'" | ForEach-Object {
  $cmd=$_.CommandLine
- if($cmd -and $_.Name -ieq 'openvpn.exe' -and $cmd.Contains((Join-Path $base 'openvpn-')) -and $cmd -match '--service (GazyavaVPN[0-9a-f]{32})'){
-   try{$ev=[Threading.EventWaitHandle]::OpenExisting($Matches[1]); $ev.Set() | Out-Null; $ev.Dispose(); Wait-Process -Id $_.ProcessId -Timeout 8 -ErrorAction SilentlyContinue}catch{}
-   if(Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue){throw 'OpenVPN is still stopping'}
- }
- if($cmd -and $cmd -match '(?i)(?:^|\s)run(?:\s|$)' -and ($cmd.IndexOf($main,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cmd.IndexOf($probe,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cmd.Contains((Join-Path $base 'xhttp-')))) {
+ if($cmd -and $cmd -match '(?i)(?:^|\s)run(?:\s|$)' -and ($cmd.IndexOf($main,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cmd.IndexOf($probe,[StringComparison]::OrdinalIgnoreCase) -ge 0)) {
    $id=$_.ProcessId
    Stop-Process -Id $id -Force -ErrorAction Stop
    Wait-Process -Id $id -Timeout 8 -ErrorAction SilentlyContinue
    if(Get-Process -Id $id -ErrorAction SilentlyContinue){throw 'Owned sing-box process still running'}
+ }
+}
+# External backends use unique folders under our app data directory.
+foreach($engine in @('xray.exe','openvpn.exe')) {
+ $owned=if($engine -eq 'xray.exe'){Join-Path $base 'xray-session-'}else{Join-Path $base 'ovpn-session-'}
+ Get-CimInstance Win32_Process -Filter "Name='$engine'" | ForEach-Object {
+   $cmd=$_.CommandLine
+   if($cmd -and $cmd.IndexOf($owned,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and $cmd -match '(?i)(?:--?config)(?:\s|$)') {
+     $id=$_.ProcessId
+     Stop-Process -Id $id -Force -ErrorAction Stop
+     Wait-Process -Id $id -Timeout 8 -ErrorAction SilentlyContinue
+     if(Get-Process -Id $id -ErrorAction SilentlyContinue){throw 'Owned external core still running'}
+   }
  }
 }
 """.replace('BASE_PATH', base)
@@ -334,9 +365,10 @@ def proxy_request(port, url, timeout):
         connection.close()
 
 
-def probe_port(p, timeout=1.5, fallback=False):
+def probe_port(p, timeout=1.5, fallback=False, cancel=None):
     urls = PROBE_URLS if fallback else (PROBE_URL,)
     for url in urls:
+        if cancel is not None and cancel.is_set(): return -1
         try:
             t = time.perf_counter()
             with proxy_request(p, url, timeout) as r:
@@ -371,49 +403,14 @@ def free_ports(n):
             s.close()
 
 
-@contextmanager
-def xhttp_bridge(srv, folder, cancel, interface=None):
-    binary = RES / 'xray.exe'
-    if not binary.is_file():
-        raise RuntimeError('Для XHTTP нужен комплектный xray.exe')
-    port, = free_ports(1)
-    path = folder / 'xray.json'
-    write_json(path, xray_config(normalize_outbound(srv['out']), port, interface))
-    cmd = [str(binary), 'run', '-c', str(path)]
-    if run(*cmd, '-test', timeout=12).returncode:
-        raise ValueError('Xray отклонил конфигурацию XHTTP. Проверьте транспорт и TLS.')
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, creationflags=NOWIN)
-    try:
-        until = time.monotonic() + 8
-        while not tcp_ready(port):
-            if proc.poll() is not None or time.monotonic() >= until:
-                raise RuntimeError('Xray не открыл локальный SOCKS-порт')
-            if (cancel or WAIT).wait(.05):
-                raise RuntimeError('Подключение отменено')
-        yield {'out': {'type': 'socks', 'version': '5', 'server': '127.0.0.1', 'server_port': port}}, proc
-    finally:
-        stop_process(proc)
-
-
-def uses_xhttp(srv):
-    return srv.get('out', {}).get('transport', {}).get('type') == 'xhttp'
-
-
-def windows_uplink():
-    result = powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                        "(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | "
-                        "Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1).InterfaceAlias")
-    fail_if(result, 'Не удалось определить интерфейс для XHTTP')
-    name = result.stdout.decode('utf-8-sig').strip()
-    if not name or name == TUN_NAME:
-        raise RuntimeError('Не найден исходящий интерфейс для XHTTP')
-    return name
-
-
 def ping_all(servers, cancel=None, with_errors=False):
     """Parallel actual HTTPS delay for TCP and UDP protocols, using temporary core(s)."""
-    unique = {fingerprint(s): s for s in servers if not s.get('error') and s.get('out', {}).get('type') != 'openvpn'}
+    if cancel is not None and cancel.is_set(): return ({},{}) if with_errors else {}
+    external = {fingerprint(s):s for s in servers if not s.get('error') and s.get('out',{}).get('type') in ('xhttp','openvpn')}
+    unique = {fingerprint(s): s for s in servers if not s.get('error') and fingerprint(s) not in external}
+    if external and not unique:
+        result={k:-1 for k in external}; errors={k:'Отдельное ядро: массовая проверка пока не поддерживается, подключитесь вручную' for k in external}
+        return (result,errors) if with_errors else result
     if not unique:
         return ({}, {}) if with_errors else {}
     executable()
@@ -423,24 +420,28 @@ def ping_all(servers, cancel=None, with_errors=False):
             return {}
         proc = None
         failed = None
-        with tempfile.TemporaryDirectory(prefix='probe-', dir=DATA) as d, ExitStack() as sidecars:
+        with tempfile.TemporaryDirectory(prefix='probe-', dir=DATA) as d:
             folder = Path(d); path = folder / 'probe.json'; log = folder / 'probe.log'
             try:
                 ports = free_ports(len(items))
-                prepared = []
-                for i, item in enumerate(items):
-                    if uses_xhttp(item):
-                        directory = folder / str(i)
-                        directory.mkdir()
-                        item, _ = sidecars.enter_context(xhttp_bridge(item, directory, cancel))
-                    prepared.append(item)
-                write_json(path, probe_config(prepared, ports))
-                check_config(path, folder)
+                write_json(path, probe_config(items, ports))
+                check_config(path, folder, cancel=cancel)
+                if cancel is not None and cancel.is_set(): return {}
                 with log.open('wb') as f:
                     proc = subprocess.Popen([executable(), 'run', '-c', str(path), '-D', str(folder)], stdout=f, stderr=f, creationflags=NOWIN)
                 await_ports(proc, ports, log, timeout=8, cancel=cancel)
                 with ThreadPoolExecutor(max_workers=min(24, len(items))) as pool:
-                    return {fingerprint(s): ms for s, ms in zip(items, pool.map(lambda p: probe_port(p, timeout=1.5, fallback=True), ports))}
+                    futures = [pool.submit(probe_port, p, timeout=1.5, fallback=True, cancel=cancel) for p in ports]
+                    pending = set(futures)
+                    while pending:
+                        if cancel is not None and cancel.is_set():
+                            # Closing our own probe core breaks its in-flight proxy sockets.
+                            # Never leave temporary sing-box processes running after exit.
+                            stop_process(proc); proc = None
+                            for f in pending: f.cancel()
+                            return {}
+                        _, pending = wait(pending, timeout=.1)
+                    return {fingerprint(s): f.result() for s, f in zip(items, futures)}
             except Exception as e:
                 failed = str(e)
             finally:
@@ -457,6 +458,8 @@ def ping_all(servers, cancel=None, with_errors=False):
     with ThreadPoolExecutor(max_workers=2) as pool:
         for part in pool.map(batch, [items[i:i+24] for i in range(0, len(items), 24)]):
             result.update(part)
+    if cancel is not None and cancel.is_set(): return ({},{}) if with_errors else {}
+    for k in external: result[k]=-1; errors[k]='Отдельное ядро: массовая проверка пока не поддерживается, подключитесь вручную'
     return (result, errors) if with_errors else result
 
 
@@ -466,10 +469,10 @@ def ping(srv):
 
 class Core:
     def __init__(self):
-        self.resources = ExitStack()
-        self.sidecar = None
-        self.native = None
         self.proc = None
+        self.xray_proc = None
+        self.native_vpn = None
+        self.xray_dir = None
         self.secret = ''
         self.lock = threading.RLock()
         self.proxy_owned = False
@@ -477,98 +480,125 @@ class Core:
         self.generation = 0
 
     def alive(self):
+        if self.native_vpn is not None: return self.native_vpn.alive()
         p = self.proc
-        return p is not None and p.poll() is None and (self.sidecar is None or self.sidecar.poll() is None)
+        return p is not None and p.poll() is None and (self.xray_proc is None or self.xray_proc.poll() is None)
 
     def start(self, srv, tun, bypass_ru, ads=False, direct=(), dns_choice='Cloudflare UDP'):
         with self.lock:
             self._stop()
             if self.cancel.is_set():
                 raise RuntimeError('Подключение отменено')
-            try:
-                if srv.get('out', {}).get('type') == 'openvpn':
-                    from native_openvpn import NativeOpenVPN
-                    if bypass_ru or ads or direct:
-                        raise ValueError('OpenVPN использует системный туннель. Отключите правила доменов и блокировку рекламы sing-box.')
-                    self.native = NativeOpenVPN(DATA)
-                    self.proc = self.native.start(ovpn_profile(srv['out']['profile'])['profile'], srv.get('_auth'), self.cancel)
-                    self.generation += 1
-                    return self.generation
-                if uses_xhttp(srv):
-                    folder = self.resources.enter_context(tempfile.TemporaryDirectory(prefix='xhttp-', dir=DATA))
-                    srv, self.sidecar = self.resources.enter_context(xhttp_bridge(
-                        srv, Path(folder), self.cancel, windows_uplink() if tun else None))
-                return self._start_singbox(srv, tun, bypass_ru, ads, direct, dns_choice)
-            except BaseException:
-                self._stop()
-                raise
-
-    def _start_singbox(self, srv, tun, bypass_ru, ads, direct, dns_choice):
-        if tcp_ready(PORT) or tcp_ready(API):
-            raise RuntimeError('Локальный порт занят (20808/20909). Закройте другой клиент.')
-        self.secret = secrets.token_hex(24)
-        cfg = build_config(srv, tun, bypass_ru, self.secret, ads, direct, dns_choice)
-        # Retry a failed UDP-DNS session with encrypted TCP DNS, never with direct DNS.
-        # Keep protocol credentials, TLS verification, route rules and user-selected provider.
-        attempts = [cfg]
-        if cfg['dns']['servers'][0]['type'] == 'udp':
-            attempts.append(build_config(srv, tun, bypass_ru, self.secret, ads, direct, dns_choice, force_doh=True))
-        failures = []
-        for i, cfg in enumerate(attempts):
-            if self.cancel.is_set():
-                raise RuntimeError('Подключение отменено')
-            write_json(CONFIG, cfg)
-            check_config(CONFIG)  # malformed configs must never start
-            if self.cancel.is_set():
-                raise RuntimeError('Подключение отменено')
-            try:
-                with LOG.open('wb') as f:
-                    self.proc = subprocess.Popen([executable(), 'run', '-c', str(CONFIG), '-D', str(DATA)], stdout=f, stderr=f, creationflags=NOWIN)
-                await_ports(self.proc, [PORT, API], LOG, timeout=20, cancel=self.cancel, tun=tun)
-                with self.api('/version', timeout=3) as response:
-                    response.read(4096)
-                if probe_port(PORT, timeout=5, fallback=True) < 0:
-                    raise RuntimeError('Сервер не отвечает на контрольный HTTPS-запрос')
+            if srv.get('out',{}).get('type')=='openvpn':
+                if not tun: raise RuntimeError('OpenVPN: переключите режим на TUN')
+                if bypass_ru or ads or direct: raise RuntimeError('OpenVPN: отключите обход доменов и блокировку рекламы; маршрутизацией управляет OpenVPN')
+                from openvpn_backend import Session
+                self.native_vpn=Session(DATA,LOG,NOWIN)
+                try:
+                    self.native_vpn.start(srv['out'],self.cancel,srv.get('_ovpn_credentials'))
+                    self.generation+=1; return self.generation
+                except Exception:
+                    self._stop(); raise
+            if tcp_ready(PORT) or tcp_ready(API):
+                raise RuntimeError('Локальный порт занят (20808/20909). Закройте другой клиент.')
+            self.secret = secrets.token_hex(24)
+            if srv.get('out',{}).get('type')=='xhttp':
+                if tun: raise RuntimeError('XHTTP: пока поддерживается только системный прокси; переключите режим в настройках.')
+                try:
+                    srv = self.start_xray(srv)
+                    return self.start_bridge(srv, bypass_ru, ads, direct, dns_choice)
+                except Exception:
+                    self._stop(); raise
+            cfg = build_config(srv, tun, bypass_ru, self.secret, ads, direct, dns_choice)
+            # Retry a failed UDP-DNS session with encrypted TCP DNS, never with direct DNS.
+            # Keep protocol credentials, TLS verification, route rules and user-selected provider.
+            attempts = [cfg]
+            if cfg['dns']['servers'][0]['type'] == 'udp':
+                attempts.append(build_config(srv, tun, bypass_ru, self.secret, ads, direct, dns_choice, force_doh=True))
+            failures = []
+            for i, cfg in enumerate(attempts):
                 if self.cancel.is_set():
                     raise RuntimeError('Подключение отменено')
-                if not tun:
-                    self.proxy_owned = True
-                    system_proxy(True)
-                self.generation += 1
-                return self.generation
-            except Exception as e:
-                tail = ''
-                try:
-                    tail = clean_output(LOG.read_text('utf-8', 'replace'))
-                    # Last error lines, rather than routine request logs.
-                    lines = [line for line in tail.splitlines() if re.search(r'(?i)\b(error|fatal|warn)\b', line)]
-                    tail = '\n'.join(lines[-5:])[-1000:]
-                except OSError:
-                    pass
-                failures.append(cfg['dns']['servers'][0]['type'].upper() + ': ' + str(e) + ('\n' + tail if tail else ''))
-                self._stop_singbox()
+                write_json(CONFIG, cfg)
+                check_config(CONFIG, cancel=self.cancel)  # malformed configs must never start
                 if self.cancel.is_set():
-                    raise RuntimeError('Подключение отменено') from None
-                # Only retry a connectivity/startup problem; do not repeat system proxy failures.
-                if not i and 'контрольный HTTPS-запрос' in str(e) and len(attempts) > 1:
-                    continue
-                raise RuntimeError('\n\n'.join(failures)) from None
-        raise RuntimeError('\n\n'.join(failures))
+                    raise RuntimeError('Подключение отменено')
+                try:
+                    with LOG.open('wb') as f:
+                        self.proc = subprocess.Popen([executable(), 'run', '-c', str(CONFIG), '-D', str(DATA)], stdout=f, stderr=f, creationflags=NOWIN)
+                    await_ports(self.proc, [PORT, API], LOG, timeout=20, cancel=self.cancel, tun=tun)
+                    with self.api('/version', timeout=3) as response:
+                        response.read(4096)
+                    if probe_port(PORT, timeout=5, fallback=True, cancel=self.cancel) < 0:
+                        raise RuntimeError('Сервер не отвечает на контрольный HTTPS-запрос')
+                    if self.cancel.is_set():
+                        raise RuntimeError('Подключение отменено')
+                    if not tun:
+                        self.proxy_owned = True
+                        system_proxy(True)
+                    self.generation += 1
+                    return self.generation
+                except Exception as e:
+                    tail = ''
+                    try:
+                        tail = clean_output(LOG.read_text('utf-8', 'replace'))
+                        # Last error lines, rather than routine request logs.
+                        lines = [line for line in tail.splitlines() if re.search(r'(?i)\b(error|fatal|warn)\b', line)]
+                        tail = '\n'.join(lines[-5:])[-1000:]
+                    except OSError:
+                        pass
+                    failures.append(cfg['dns']['servers'][0]['type'].upper() + ': ' + str(e) + ('\n' + tail if tail else ''))
+                    self._stop()
+                    if self.cancel.is_set():
+                        raise RuntimeError('Подключение отменено') from None
+                    # Only retry a connectivity/startup problem; do not repeat system proxy failures.
+                    if not i and 'контрольный HTTPS-запрос' in str(e) and len(attempts) > 1:
+                        continue
+                    raise RuntimeError('\n\n'.join(failures)) from None
+            raise RuntimeError('\n\n'.join(failures))
+
+    def start_xray(self,srv):
+        from xray_backend import config
+        exe=RES/'xray.exe'
+        if not exe.is_file(): raise RuntimeError('Xray: установите xray.exe рядом с исходниками или пересоберите приложение с ним.')
+        self.xray_dir=tempfile.TemporaryDirectory(prefix='xray-session-',dir=DATA)
+        folder=Path(self.xray_dir.name); path=folder/'config.json'; log=folder/'xray.log'
+        port=free_ports(1)[0]; user=secrets.token_hex(12); password=secrets.token_hex(24)
+        write_json(path,config(srv['out'],port,user,password))
+        result=run(str(exe),'run','-test','-config',str(path),timeout=15)
+        fail_if(result,'Xray: конфигурация не прошла проверку')
+        if self.cancel.is_set(): raise RuntimeError('Подключение отменено')
+        with log.open('wb') as f: self.xray_proc=subprocess.Popen([str(exe),'run','-config',str(path)],stdout=f,stderr=f,creationflags=NOWIN)
+        await_ports(self.xray_proc,[port],log,cancel=self.cancel)
+        return {'name':srv['name'],'out':{'type':'socks','server':'127.0.0.1','server_port':port,'version':'5','username':user,'password':password}}
+
+    def start_bridge(self,srv,bypass_ru,ads,direct,dns_choice):
+        cfg=build_config(srv,False,bypass_ru,self.secret,ads,direct,dns_choice,force_doh=True)
+        write_json(CONFIG,cfg); check_config(CONFIG,cancel=self.cancel)
+        if self.cancel.is_set(): raise RuntimeError('Подключение отменено')
+        with LOG.open('wb') as f: self.proc=subprocess.Popen([executable(),'run','-c',str(CONFIG),'-D',str(DATA)],stdout=f,stderr=f,creationflags=NOWIN)
+        await_ports(self.proc,[PORT,API],LOG,cancel=self.cancel)
+        if probe_port(PORT,timeout=5,fallback=True,cancel=self.cancel)<0: raise RuntimeError('XHTTP: сервер не прошёл контрольный HTTPS-запрос')
+        if self.cancel.is_set(): raise RuntimeError('Подключение отменено')
+        self.proxy_owned=True; system_proxy(True); self.generation+=1; return self.generation
 
     def api(self, path, secret=None, timeout=10):
         req = urllib.request.Request(f'http://127.0.0.1:{API}{path}', headers={'Authorization': 'Bearer ' + (secret or self.secret)})
         return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
 
     def healthy(self):
-        if self.native:
-            return self.alive() and self.native.healthy()
+        if self.native_vpn is not None: return self.native_vpn.alive()
         return self.alive() and probe_port(PORT, timeout=4, fallback=True) >= 0
 
     def traffic(self, callback, generation=None):
         generation = self.generation if generation is None else generation
-        native = self.native
-        if native:
-            native.traffic(callback, self.cancel)
+        native=self.native_vpn
+        if native is not None:
+            seq,last=native.management.snapshot()
+            while native.alive() and generation==self.generation:
+                WAIT.wait(.2); n,counts=native.management.snapshot()
+                if n!=seq and generation==self.generation:
+                    callback(max(0,counts[0]-last[0]),max(0,counts[1]-last[1])); seq,last=n,counts
             return
         secret = self.secret
         try:
@@ -590,20 +620,15 @@ class Core:
                 callback(0, 0)
 
     def _stop(self):
-        if self.native:
-            self.native.close()
-            self.native = None
-        try:
-            self._stop_singbox()
-        finally:
-            self.resources.close()
-            self.sidecar = None
-
-    def _stop_singbox(self):
         self.generation += 1
+        if self.native_vpn is not None:
+            self.native_vpn.stop(); self.native_vpn=None
         # Keep the handle and owned proxy if Windows could not terminate the core.
         stop_process(self.proc)
         self.proc = None
+        stop_process(self.xray_proc); self.xray_proc=None
+        if self.xray_dir is not None:
+            self.xray_dir.cleanup(); self.xray_dir=None
         if self.proxy_owned or PROXY_BACKUP.exists():
             system_proxy(False)
             self.proxy_owned = False

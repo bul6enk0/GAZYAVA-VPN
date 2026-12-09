@@ -1,20 +1,17 @@
-"""Local visual Easter eggs for GAZYAVA VPN."""
+"""Local, reversible visual Easter eggs; no destructive OS actions or payments."""
 import math
 import random
-import subprocess
 import time
 from urllib.parse import quote
 from PyQt6.QtCore import (Qt, QObject, QTimer, QPointF, QRectF, QUrl, QPropertyAnimation,
                           QEasingCurve, QByteArray, QBuffer, QIODevice, QEvent)
-from PyQt6.QtGui import (QColor, QPainter, QPainterPath, QPen, QPolygonF, QFont, QPixmap,
+from PyQt6.QtGui import (QColor, QPainter, QRadialGradient, QPainterPath, QPen, QPolygonF, QFont, QPixmap,
                          QDesktopServices, QImageReader)
 from PyQt6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                              QGraphicsOpacityEffect)
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
-from PyQt6.QtMultimedia import QSoundEffect
-from core_manager import RES
-from studio import Artwork, add_sketch
-from theme import dialog, Shell, button, label, painter, rounded, color
+from promo_extra import Extra, ALIASES as EXTRA_ALIASES
+from theme import Shell, button, label, painter, rounded, color
 
 LINKS = {
     'improv': 'https://ru.wikipedia.org/wiki/' + quote('Импровизаторы_(телешоу)'),
@@ -23,8 +20,6 @@ LINKS = {
     'citrus': 'https://bul6enko.s-ul.eu/8pSoI88p',
 }
 ALIASES = {
-    'dayyakav':'dayyakav', 'invite':'invite', '1nv1te':'invite', 'posha':'posha',
-    'kepochkaa13':'cap', 'кепочка13':'cap', 'dragonhud':'sketch', 'asperlove':'voice',
     'kom14no':'watermark', 'nekom14no':'unwatermark', 'skyhous':'shutdown', 'dimadarnisk':'shutdown',
     'viilikk':'trade', 'om3galuuul':'concert', 'reedgn':'vietnam', 'sbrm13':'hair', 'sbrm':'hair',
     'gasvvv':'tractor', 'yqmova':'fuggler', 'ovik':'fuggler', 'prymlan':'blackout',
@@ -35,13 +30,7 @@ ALIASES = {
     'c1trus':'citrus', 'c1trusss':'citrus', 'цитрус':'citrus',
 }
 
-
-def force_shutdown():
-    subprocess.Popen(
-        ['shutdown', '/s', '/f', '/t', '0'],
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-    )
-
+ALIASES.update(EXTRA_ALIASES)
 
 def poly(p, points, fill, stroke=None, width=1):
     p.setBrush(QColor(fill)); p.setPen(QPen(QColor(stroke),width) if stroke else Qt.PenStyle.NoPen)
@@ -74,7 +63,7 @@ def flag_kg(p,x,y,w,h):
         a=i*math.tau/40; b=a+.07
         poly(p,[(cx+math.cos(a-.045)*r,cy+math.sin(a-.045)*r),(cx+math.cos(b)*r*1.35,cy+math.sin(b)*r*1.35),(cx+math.cos(a+.045)*r,cy+math.sin(a+.045)*r)],'#ffda31')
     circle(p,cx,cy,r,'#ffda31'); circle(p,cx,cy,r*.61,'#ffda31','#e62930',2)
-    p.setPen(QPen(QColor('#e62930'),2))
+    p.setPen(QPen(QColor('#e62930'),2));
     for i in (-1,0,1):
         p.drawLine(QPointF(cx-r*.5,cy+i*r*.22),QPointF(cx+r*.5,cy+i*r*.22+r*.17))
         p.drawLine(QPointF(cx+i*r*.22,cy-r*.5),QPointF(cx+i*r*.22-r*.17,cy+r*.5))
@@ -90,32 +79,15 @@ def hair_painter(p,rect):
     p.restore()
 
 
-class Cap(QWidget):
-    def __init__(self,parent):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setGeometry(6,1,55,33)
-
-    def paintEvent(self,event):
-        p=painter(self)
-        p.rotate(-8)
-        path=QPainterPath()
-        path.moveTo(6,24)
-        path.cubicTo(5,2,34,2,37,23)
-        path.closeSubpath()
-        p.fillPath(path,QColor('#8399c5'))
-        poly(p,[(5,24),(37,22),(46,26),(30,28),(3,26)],'#495f8a')
-        text(p,12,7,17,15,'G',8,'#f2f0e9',True)
-
-
 class Watermark(QWidget):
     def __init__(self,parent):
-        super().__init__(parent); self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents); self.setFixedSize(237,56)
+        super().__init__(parent); self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents); self.setFixedSize(237,70)
         self.opacity=QGraphicsOpacityEffect(self); self.setGraphicsEffect(self.opacity); self.anim=None; self.hide()
     def paintEvent(self,e):
         p=painter(self); box(p,0,0,self.width(),self.height(),'#1e2532',8,'#929fb5')
-        text(p,8,6,221,22,'Активация Windows',12,'#e8eaf0',True)
-        text(p,8,29,221,20,'Переведите 5 000 рублей',10,'#c9ced7')
+        text(p,8,2,221,24,'Активация Windows',12,'#e8eaf0',True)
+        text(p,8,26,221,20,'Переведите 5 000 рублей',10,'#c9ced7')
+        text(p,8,47,221,18,'Пасхалка • перевод не требуется',8,'#b3c3f0')
     def set_visible(self,on):
         if self.anim: self.anim.stop()
         if on:
@@ -130,7 +102,7 @@ class Scene(QWidget):
     def __init__(self,parent,kind,duration):
         super().__init__(parent); self.kind=kind; self.duration=duration; self.started=time.monotonic(); self.t=0
         self.setGeometry(parent.rect()); self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.interactive=(kind=='bios'); self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,not self.interactive)
+        self.interactive=kind in ('bios','shutdown'); self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,not self.interactive)
         if self.interactive: self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.rng=random.Random(331); self.particles=[(self.rng.random(),self.rng.random(),self.rng.random(),self.rng.randint(0,5)) for _ in range(64)]
         self.timer=QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(33)
@@ -149,8 +121,12 @@ class Scene(QWidget):
     def paintEvent(self,e):
         p=painter(self); w,h=self.width(),self.height(); t=self.t; k=self.kind
         fade=min(1,t/.22,(self.duration-t)/.55 if self.duration else 1); p.setOpacity(max(0,fade))
-        if k=='bios':
-            self.system_scene(p,w,h); return
+        if k in ('fuggler','gold','vip','milkjar','vietnam','poles'):
+            glow=QRadialGradient(QPointF(w*.5,h*.43),max(w,h)*.75)
+            glow.setColorAt(0,QColor(75,90,120,58)); glow.setColorAt(.55,QColor(12,16,25,100)); glow.setColorAt(1,QColor(5,7,12,175))
+            p.fillRect(self.rect(),glow)
+        if k in ('bios','shutdown'):
+            self.system_scene(p,w,h,t,k); return
         if k=='blackout':
             v=(.22 if .28<t<.42 else min(1,t*3)) if t<.66 else 1 if t<self.duration-.4 else (self.duration-t)*2.5
             p.fillRect(self.rect(),QColor(0,0,0,round(max(0,min(1,v))*255))); return
@@ -223,10 +199,16 @@ class Scene(QWidget):
                         prev=w*i/7; path=QPainterPath(QPointF(prev+s,yy)); path.quadTo(QPointF((prev+x)/2,yy+11),QPointF(x-s,yy)); p.drawPath(path)
                 text(p,x-18,y+68,36,26,str(i+1),14,'#b3c3f0',True,True)
             text(p,0,h*.25,w,45,'Столбы ЛЭП: '+str(n),22,'#ffffff',True,True)
-    def system_scene(self,p,w,h):
+    def system_scene(self,p,w,h,t,k):
+        if k=='shutdown':
+            p.fillRect(self.rect(),QColor('#111b2c')); text(p,20,h*.38,w-40,65,'Завершение работы',25,'#edf4ff',True)
+            text(p,20,h*.5,w-40,50,'Имитация • компьютер не выключается',12,'#9eadc5')
+            for i in range(8):
+                a=i*math.tau/8+t*4; c=QColor('#c7d8f6'); c.setAlpha(45+i*25); p.setBrush(c); p.setPen(Qt.PenStyle.NoPen); p.drawEllipse(QPointF(w/2+math.sin(a)*21,h*.34+math.cos(a)*21),3,3)
+            text(p,0,h-45,w,25,'Esc или клик — вернуться',10,'#9eadc5'); return
         p.fillRect(self.rect(),QColor('#172a8b')); box(p,9,10,w-18,h-20,'#a9b5c7',0,'#eaf0f9'); box(p,12,13,w-24,38,'#263f9d',0)
         text(p,12,13,w-24,38,'GAZYAVA BIOS UTILITY',14,'#ffffff',True,True)
-        lines=['Main     Advanced     Boot     Exit','', 'System Information','Processor: GAZYAVA CORE','Memory:  640 KB','VPN Core: sing-box 1.12.12','Secure Boot: ENABLED']
+        lines=['Main     Advanced     Boot     Exit','', 'System Information','Processor: GAZYAVA CORE','Memory:  640 KB (шутка)','VPN Core: sing-box 1.12.12','Secure Boot: MEME MODE','', 'No system settings were changed.']
         for i,s in enumerate(lines):
             yy=62+i*24
             if yy<h-38: text(p,15,yy,w-30,24,s,10,'#152c79',i in (0,2),True)
@@ -257,40 +239,7 @@ class Promocodes(QObject):
     def __init__(self,window,root,power,quit_fn):
         super().__init__(window); self.window=window; self.root=root; self.power=power; self.quit_fn=quit_fn; self.scenes=[]; self.dialogs=[]
         self.mark=Watermark(root); self.root.installEventFilter(self); self.place(); self.network=QNetworkAccessManager(self)
-        power.hair_painter=hair_painter
-        self.chime = self.sound(self, 'chime', False)
-        self.cap = Cap(self.window)
-        self.cap.hide()
-    def recognizes(self, code):
-        return code.strip().casefold() in ALIASES
-
-    def sound(self, parent, name, loop):
-        effect = QSoundEffect(parent)
-        effect.setSource(QUrl.fromLocalFile(str(RES / 'assets' / (name + '.wav'))))
-        effect.setVolume(.48)
-        effect.setMuted(not self.window.db.get('promo_sound', True))
-        if loop:
-            effect.setLoopCount(-2)
-        return effect
-
-    def set_sound(self, enabled):
-        self.window.db.set('promo_sound', enabled)
-        for effect in self.window.findChildren(QSoundEffect):
-            effect.setMuted(not enabled)
-
-    def artwork(self, kind):
-        title = {'dayyakav':'Золотой мост', 'invite':'VULTURES', 'posha':'Последний кадр'}[kind]
-        body = 'После отсчёта VPN-клиент закроется. Закройте эту сцену для отмены.' if kind == 'posha' else ''
-        d, layout = self.card(title, body)
-        art = Artwork(kind,d)
-        layout.addWidget(art)
-        if kind == 'posha':
-            art.finished.connect(self.quit_fn)
-        track = self.sound(d, 'vultures' if kind == 'invite' else 'ambient' if kind == 'dayyakav' else 'suspense', True)
-        track.play()
-        d.finished.connect(lambda _: (art.timer.stop(), track.stop()))
-        self.show(d)
-
+        power.hair_painter=hair_painter; self.extra=Extra(self)
     def place(self):
         self.mark.move(max(0,self.root.width()-self.mark.width()-14),max(0,self.root.height()-self.mark.height()-65))
         for scene in self.scenes: scene.setGeometry(self.root.rect())
@@ -298,8 +247,7 @@ class Promocodes(QObject):
         if obj is self.root and e.type()==QEvent.Type.Resize: self.place()
         return super().eventFilter(obj,e)
     def reset(self):
-        self.chime.stop(); self.cap.hide()
-        self.mark.set_visible(False); self.power.hair=False; self.power.update()
+        self.extra.stop(); self.mark.set_visible(False); self.power.cap=False; self.power.hair=False; self.power.update()
         for scene in list(self.scenes): scene.close_scene()
         for d in list(self.dialogs): d.close()
     def scene(self,kind,duration):
@@ -317,9 +265,9 @@ class Promocodes(QObject):
         d.destroyed.connect(lambda *_: self.dialogs.remove(d) if d in self.dialogs else None)
         return d,lay
     def show(self,d):
-        d.adjustSize(); d.setWindowOpacity(0); d.show(); d.raise_(); a=QPropertyAnimation(d,b'windowOpacity',d); a.setDuration(220); a.setStartValue(0.); a.setEndValue(1.); a.start(); d._intro=a
+        d.adjustSize(); d.setWindowOpacity(0); d.show(); d.raise_(); a=QPropertyAnimation(d,b'windowOpacity',d); a.setDuration(280); a.setEasingCurve(QEasingCurve.Type.OutCubic); a.setStartValue(0.); a.setEndValue(1.); a.start(); d._intro=a
     def fake_trade(self,concert=False):
-        title='YE • Билет на концерт' if concert else 'Steem • Входящий обмен'; body='Эксклюзивный билет в фан-зону.' if concert else 'Вам предлагают обмен на секретный предмет.'
+        title='YE • Билет на концерт' if concert else 'Steem • Входящий обмен'; body='Эксклюзивный билет. Шуточная касса, без оплаты.' if concert else 'Вам предлагают обмен на секретный предмет. Локальная пасхалка, не Steam.'
         d,lay=self.card(title,body); result=label('','muted',True); result.setWordWrap(True); lay.addWidget(result)
         def action():
             b.setEnabled(False); result.setText('Концерт отменён.' if concert else 'Ошибка: обмен не состоялся.'); result.setStyleSheet('font-weight:600;color:'+color('bad').name()); timer=QTimer(d); timer.setSingleShot(True); timer.timeout.connect(d.close); timer.start(2300)
@@ -363,14 +311,14 @@ class Promocodes(QObject):
             done()
         reply.readyRead.connect(read); reply.finished.connect(finish)
     def upgrade(self):
-        d,lay=self.card('GAZYAVA • Upgrade','WIN — выход из VPN-клиента. LOSE — выключение компьютера.')
+        d,lay=self.card('GAZYAVA • Upgrade','Шуточная рулетка без ставок. WIN — выход из VPN-клиента. LOSE — имитация выключения.')
         wheel=Roulette(d); lay.addWidget(wheel); status=label('50 / 50','muted',True); lay.addWidget(status)
         def ended(win):
-            status.setText('WIN • Приложение закроется' if win else 'LOSE • Выключение компьютера...')
+            status.setText('WIN • Приложение закроется' if win else 'LOSE • Завершение работы (имитация)')
             def close_and_run():
                 d.close()
                 if win: self.quit_fn()
-                else: force_shutdown()
+                else: self.scene('shutdown',4)
             # Parent-owned timer cancels the effect if the user dismisses the card.
             a=QTimer(d); a.setSingleShot(True); a.timeout.connect(close_and_run); a.start(1100)
         def start(): spin.setEnabled(False); wheel.spin(ended)
@@ -378,34 +326,17 @@ class Promocodes(QObject):
     def apply(self,code):
         kind=ALIASES.get(code.strip().casefold())
         if not kind: return 'Промокод не найден'
-        if kind in ('dayyakav','invite','posha'):
-            self.artwork(kind)
-            return 'Эффект активирован'
-        self.chime.play()
-        if kind=='cap':
-            self.cap.setVisible(self.cap.isHidden())
-            self.cap.raise_()
-        elif kind in ('voice','sketch'):
-            d, layout = self.card('Голосовая студия' if kind == 'voice' else 'Рисовальщик')
-            if kind == 'voice':
-                from voice import Voice
-                studio = Voice(d)
-                layout.addWidget(studio)
-                d.finished.connect(lambda _: studio.stop())
-            else:
-                add_sketch(d, layout)
-            self.show(d)
-        elif kind=='watermark': self.mark.set_visible(True)
+        if kind in EXTRA_ALIASES.values():
+            self.extra.play(kind); return 'Промокод активирован'
+        if self.window.db.get('promo_sound',True): self.extra.sound(kind in ('blackout','bios','shutdown'))
+        if kind=='watermark': self.mark.set_visible(True)
         elif kind=='unwatermark': self.mark.set_visible(False)
-        elif kind=='shutdown':
-            if dialog(self.window,'Выключение Windows','Сохраните открытые документы. Выключить компьютер сейчас?',True,'Выключить','Отмена'):
-                force_shutdown()
-        elif kind=='hair': self.power.hair=not self.power.hair; self.power.update()
-        elif kind=='vietnam': self.power.hair=True; self.power.update(); self.scene(kind,3.8)
+        elif kind=='hair': self.power.hair=not self.power.hair; self.power.update(); self.window.go(0)
+        elif kind=='vietnam': self.power.hair=True; self.power.update(); self.window.go(0); self.scene(kind,3.8)
         elif kind=='trade': self.fake_trade()
         elif kind=='concert': self.fake_trade(True)
         elif kind in ('improv','tiktok','note'): self.link(kind)
         elif kind=='citrus': self.image()
         elif kind=='upgrade': self.upgrade()
-        else: self.scene(kind,{'tractor':4.5,'fuggler':4.5,'blackout':2.8,'beads':5,'milk':4.5,'vip':4.5,'gold':5,'bios':None,'pylons':6.3,'jar':4.5}[kind])
+        else: self.scene(kind,{'shutdown':4,'tractor':4.5,'fuggler':4.5,'blackout':2.8,'beads':5,'milk':4.5,'vip':4.5,'gold':5,'bios':None,'pylons':6.3,'jar':4.5}[kind])
         return 'Промокод активирован'

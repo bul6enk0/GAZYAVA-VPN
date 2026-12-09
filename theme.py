@@ -21,7 +21,9 @@ def palette(name):
 QWidget {{color:{P['text']};font-family:'Segoe UI Variable','Segoe UI';font-size:13px;background:transparent;}}
 QFrame#card,QWidget#card {{background:{P['card']};border:1px solid {P['border']};border-radius:14px;}}
 QLabel#muted {{color:{P['muted']};}}
-QLabel#title {{font-size:24px;font-weight:650;}}
+QLabel#title {{font-size:22px;font-weight:650;}}
+QLabel#hero {{font-size:27px;font-weight:700;}}
+QLabel#eyebrow {{font-size:11px;font-weight:650;color:{P['muted']};}}
 QLabel#section {{font-size:12px;font-weight:650;color:{P['muted']};}}
 QPushButton,QLineEdit,QComboBox {{background:{P['card']};border:1px solid {P['border']};border-radius:9px;padding:8px 11px;min-height:18px;}}
 QPushButton:hover,QComboBox:hover {{background:{P['hover']};}}
@@ -94,17 +96,7 @@ def animate(widget, attr, to, duration=220):
 class Shell(QWidget):
     def paintEvent(self, e):
         p = painter(self)
-        area = QRectF(self.rect()).adjusted(.7,.7,-.7,-.7)
-        rounded(p, area, color('bg'), color('border'), 19)
-        glow = QRadialGradient(QPointF(area.width()*.5, area.height()*.22), max(1., area.width()*.73))
-        tint = color('accent')
-        tint.setAlpha(23)
-        glow.setColorAt(0, tint)
-        tint.setAlpha(0)
-        glow.setColorAt(1, tint)
-        p.setBrush(glow)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(area, 19, 19)
+        r=QRectF(self.rect()).adjusted(.7,.7,-.7,-.7); g=QRadialGradient(QPointF(r.width()*.5,0),max(1,r.height()*.80)); g.setColorAt(0,mix(color('bg'),color('accent'),.075)); g.setColorAt(1,color('bg')); p.setBrush(g); p.setPen(QPen(color('border'),1)); p.drawRoundedRect(r,19,19)
 
 
 class Power(QAbstractButton):
@@ -120,27 +112,9 @@ class Power(QAbstractButton):
     def leaveEvent(self,e): animate(self,'hover',0); super().leaveEvent(e)
     def set_state(self,state): self.state = state; self.update()
     def paintEvent(self,e):
-        p = painter(self); s = min(self.width(), self.height()); c = QPointF(s/2,s/2); radius = s*.355
+        p = painter(self); s = min(self.width(), self.height()); c = QPointF(s/2,s/2); radius = s*.405
         accent = color(('accent','wait','good','bad')[self.state]); fill = mix(color('card'),color('hover'),self.hover)
-        halo = QRadialGradient(c, s*.5)
-        glow = QColor(accent)
-        glow.setAlpha(39 if self.state == 2 else round(16+12*self.hover))
-        halo.setColorAt(.62,glow)
-        glow.setAlpha(0)
-        halo.setColorAt(1,glow)
-        p.setBrush(halo)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(c,s*.5,s*.5)
-        for i in range(48):
-            angle = i*math.tau/48
-            radius_outer = s*.465
-            radius_inner = radius_outer - (5 if i%4==0 else 2.5)
-            tone = QColor(accent if self.state==2 or i%4==0 else color('border'))
-            tone.setAlpha(145 if i%4==0 else 85)
-            p.setPen(QPen(tone,1.3,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
-            p.drawLine(c+QPointF(math.cos(angle)*radius_inner,math.sin(angle)*radius_inner),
-                       c+QPointF(math.cos(angle)*radius_outer,math.sin(angle)*radius_outer))
-        p.setBrush(fill); p.setPen(QPen(color('border'),1)); p.drawEllipse(c,radius+6,radius+6)
+        g=QRadialGradient(c,radius+6); g.setColorAt(0,mix(fill,accent,.16)); g.setColorAt(1,fill); p.setBrush(g); p.setPen(QPen(color('border'),1)); p.drawEllipse(c,radius+6,radius+6)
         p.setBrush(color('selected') if self.state==2 else fill); p.setPen(QPen(accent,2 if self.state!=1 else 1)); p.drawEllipse(c,radius,radius)
         if self.state==1:
             p.setBrush(Qt.BrushStyle.NoBrush); p.setPen(QPen(accent,3,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
@@ -151,6 +125,8 @@ class Power(QAbstractButton):
         if self.hasFocus():
             p.setPen(QPen(color('muted'),1,Qt.PenStyle.DotLine)); p.drawEllipse(c,radius+10,radius+10)
         if self.hair and self.hair_painter: self.hair_painter(p,QRectF(self.rect()))
+        if getattr(self,'cap',False):
+            p.setPen(QPen(QColor('#e9d8bd'),1)); p.setBrush(QColor('#675346')); p.drawRoundedRect(QRectF(s*.23,s*.07,s*.52,s*.25),s*.12,s*.12); p.drawRoundedRect(QRectF(s*.40,s*.27,s*.48,s*.07),5,5)
 
 
 class Segmented(QWidget):
@@ -171,7 +147,7 @@ class Segmented(QWidget):
     def paintEvent(self,e):
         p=painter(self); r=QRectF(self.rect()).adjusted(.5,.5,-.5,-.5); rounded(p,r,color('card'),color('border'),11)
         w=(self.width()-8)/len(self.items); h=self.height()-8
-        rounded(p,QRectF(4+w*self.slide,4,w,h),color('selected'),None,8)
+        rounded(p,QRectF(4+w*self.slide,4,w,h),color('selected'),mix(color('border'),color('accent'),.18),8)
         for i,t in enumerate(self.items):
             p.setPen(color('text') if i==self.index else color('muted')); p.setFont(QFont('Segoe UI',10,QFont.Weight.DemiBold if i==self.index else QFont.Weight.Normal))
             p.drawText(QRectF(4+i*w,4,w,h),Qt.AlignmentFlag.AlignCenter,t)
@@ -254,7 +230,6 @@ def draw_server(p,rect,meta,home=False):
     if meta.get('fav'): name='★ '+name
     p.drawText(QRectF(x,r.top()+10,right-x-4,19),Qt.AlignmentFlag.AlignVCenter,elide(p,name,right-x-4))
     kind=str(s.get('out',{}).get('type','')).upper() if s else 'НЕТ СЕРВЕРА'
-    if s and s.get('out',{}).get('transport',{}).get('type') == 'xhttp': kind += ' · XHTTP'
     err=meta.get('error'); ms=meta.get('ping')
     tail='Ошибка' if err else ('—' if ms is None else 'Нет ответа' if ms<0 else f'{ms} мс')
     p.setFont(QFont('Segoe UI',8)); p.setPen(color('bad') if err or (ms is not None and ms<0) else color('good') if ms is not None else color('muted'))
@@ -287,7 +262,7 @@ class TitleBar(QWidget):
         if pix.isNull(): logo.setText('G'); logo.setStyleSheet('font-size:22px;font-weight:700')
         else: logo.setPixmap(pix.scaled(32,32,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
         row.addWidget(logo); name=label('ГАЗЯВА VPN'); name.setFont(QFont('Segoe UI',12,QFont.Weight.Bold)); row.addWidget(name); row.addStretch()
-        for t,fn,tip in (('−',window.minimize_window,'Свернуть'),('×',window.close,'Закрыть')):
+        for t,fn,tip in (('−',window.showMinimized,'Свернуть'),('×',window.close,'Закрыть')):
             b=button(t,fn,'ghost'); b.setFixedSize(33,31); b.setToolTip(tip); b.setAccessibleName(tip); row.addWidget(b)
     def mousePressEvent(self,e):
         if e.button()==Qt.MouseButton.LeftButton and self.window().windowHandle(): self.window().windowHandle().startSystemMove()

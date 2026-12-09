@@ -8,14 +8,15 @@ import threading
 import time
 import urllib.request
 import uuid
+from queue import Queue, Empty
 from pathlib import Path
 
 from PyQt6.QtCore import (QObject, pyqtSignal, pyqtSlot, Qt, QTimer, QPropertyAnimation, QEasingCurve,
-                          QDir, QLockFile, QSize, QUrl, QPoint)
+                          QDir, QLockFile, QSize, QUrl)
 from PyQt6.QtGui import QIcon, QFont, QDesktopServices, QSessionManager
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget,
     QFrame, QScrollArea, QLineEdit, QComboBox, QListWidget, QListWidgetItem, QAbstractItemView, QMenu,
-    QSystemTrayIcon, QStyle, QFileDialog, QGraphicsOpacityEffect, QLayout, QLabel, QSizePolicy, QInputDialog)
+    QSystemTrayIcon, QStyle, QFileDialog, QGraphicsOpacityEffect, QLayout, QLabel, QSizePolicy, QDialog, QCheckBox, QInputDialog)
 
 import core_manager as cm
 import updater
@@ -61,7 +62,7 @@ class App(QMainWindow):
         self.migrate_favourites()
         self.pings={}; self.probe_errors={}; self.records=[]; self.since=0.; self.speed=(0,0); self.last_traffic=0.; self.total=int(self.db.get('total',0) or 0)
         self.state=0; self.ready=False; self.boot_busy=False; self.busy=False; self.blocked=False; self.ping_busy=False; self.sub_busy=False; self.health_busy=False
-        self.sub_cancel=threading.Event(); self.exit_ready=False; self.quit_requested=False; self.quitting=False; self.update_busy=False; self.update_pending=None; self.active=None; self.message=''; self.next_health=0.; self.ping_cancel=threading.Event()
+        self.quit_requested=False; self.quitting=False; self.allow_close=False; self.sub_cancel=threading.Event(); self.cleanup_probes=False; self.update_busy=False; self.update_pending=None; self.active=None; self.message=''; self.next_health=0.; self.ping_cancel=threading.Event()
         self.theme=self.db.get('theme','dark'); self.theme=self.theme if self.theme in ('light','dark') else 'dark'
         QApplication.instance().setStyleSheet(palette(self.theme)); self.setWindowTitle('ГАЗЯВА VPN')
         icon=QIcon(str(cm.RES/'logo.png'))
@@ -71,8 +72,8 @@ class App(QMainWindow):
         self.setFixedSize(width,height); self.compact=height<620
         self.root=Shell(); self.setCentralWidget(self.root); outer=QVBoxLayout(self.root); outer.setContentsMargins(12,9,12,12); outer.setSpacing(8)
         outer.addWidget(TitleBar(self)); self.stack=QStackedWidget(); outer.addWidget(self.stack,1)
-        self.make_home(); self.make_servers(); self.make_settings()
-        self.nav=Segmented(['Главная','Серверы','Настройки','Промокоды'],self.navigate,0,42); outer.addWidget(self.nav)
+        self.make_home(); self.make_servers(); self.make_settings(); self.make_promos()
+        self.nav=Segmented(['Главная','Серверы','Настройки','Коды'],self.go,0,42); outer.addWidget(self.nav)
         self.promos=Promocodes(self,self.root,self.power,self.quit); self.tray=QSystemTrayIcon(icon,self); self.tray.setToolTip('ГАЗЯВА VPN')
         menu=QMenu(self); self.tray.setContextMenu(menu)
         for t,fn in [('Открыть',self.show_window),('Подключить / отключить',self.toggle),('Выход',self.quit)]: menu.addAction(t).triggered.connect(lambda _,f=fn:f())
@@ -157,31 +158,20 @@ class App(QMainWindow):
         self.result=label('Результаты инструментов появятся здесь.','muted'); self.result.setWordWrap(True); self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); instruments.addWidget(self.result)
         version=label('GAZYAVA VPN '+updater.VERSION+'  ·  sing-box 1.12.12','muted',True); lay.addWidget(version); lay.addStretch()
 
-    def navigate(self, index):
-        if index != 3:
-            self.go(index)
-            return
-        self.nav.setCurrentIndex(self.stack.currentIndex())
-        if getattr(self, 'promo_window', None):
-            self.promo_window.raise_()
-            self.promo_window.activateWindow()
-            return
-        window, promo = self.promos.card('Промокоды')
-        self.promo_window = window
-        window.destroyed.connect(lambda: setattr(self, 'promo_window', None))
-        a=row(); self.promo_input=QLineEdit(); self.promo_input.setPlaceholderText('Введите код'); self.promo_input.returnPressed.connect(self.apply_promo); a.addWidget(self.promo_input,1); a.addWidget(button('Активировать',self.apply_promo,'primary')); promo.addLayout(a)
+    def make_promos(self):
+        page=QWidget(); self.stack.addWidget(page); lay=QVBoxLayout(page); lay.setContentsMargins(8,12,8,8); lay.setSpacing(14)
+        lay.addWidget(label('GAZYAVA / EXPERIENCE','eyebrow'))
+        lay.addWidget(label('Секретная комната','hero'))
+        intro=label('Пасхалки, визуальные сцены и звук.','muted'); intro.setWordWrap(True); lay.addWidget(intro)
+        panel=frame(); lay.addWidget(panel)
+        promo=QVBoxLayout(panel); a=row(); self.promo_input=QLineEdit(); self.promo_input.setPlaceholderText('Введите код'); self.promo_input.returnPressed.connect(self.apply_promo); a.addWidget(self.promo_input,1); a.addWidget(button('Активировать',self.apply_promo,'primary')); promo.addLayout(a)
         self.promo_status=label('Секретные пасхалки GAZYAVA','muted'); self.promo_status.setWordWrap(True); promo.addWidget(self.promo_status); promo.addWidget(button('Сбросить эффекты',self.reset_promos))
-        sound = Toggle('Звуковые эффекты', self.db.get('promo_sound', True))
-        sound.toggled.connect(self.promos.set_sound)
-        promo.addWidget(sound)
-        window.adjustSize()
-        anchor = self.nav.mapToGlobal(QPoint(self.nav.width()//2, 0))
-        screen = self.screen().availableGeometry()
-        x = max(screen.left(), min(anchor.x()-window.width()//2, screen.right()-window.width()+1))
-        y = max(screen.top(), min(anchor.y()-window.height()-6, screen.bottom()-window.height()+1))
-        window.move(x, y)
-        self.promos.show(window)
-        self.promo_input.setFocus()
+        self.promo_sound=Toggle('Звуковые эффекты',bool(self.db.get('promo_sound',True))); self.promo_sound.toggled.connect(self.set_promo_sound); lay.addWidget(self.promo_sound)
+        lay.addStretch()
+
+    def set_promo_sound(self,value):
+        self.db.set('promo_sound',value)
+        if not value and hasattr(self,'promos'): self.promos.extra.stop()
 
     def set_theme(self,index):
         self.theme='light' if index else 'dark'; self.db.set('theme',self.theme); QApplication.instance().setStyleSheet(palette(self.theme))
@@ -192,17 +182,22 @@ class App(QMainWindow):
         self.stack.setCurrentIndex(i)
         if hasattr(self,'nav') and self.nav.currentIndex()!=i: self.nav.setCurrentIndex(i)
 
-    def show_window(self): self.showNormal(); self.raise_(); self.activateWindow()
+    def show_window(self):
+        if self.quit_requested: return
+        self.showNormal(); self.raise_(); self.activateWindow()
+
+    def showMinimized(self):
+        # TitleBar calls this method; X and Alt+F4 always request a real exit.
+        if self.quit_requested: return
+        if self.db.get('tray',False) and self.tray.isVisible(): self.hide()
+        else: super().showMinimized()
 
     def bg(self,work,done):
         def job():
             try: result,error=work(),None
             except Exception as e: result,error=None,str(e)
-            try:
-                self.bridge.call.emit(lambda:done(result,error))
-            except RuntimeError:
-                if not self.quit_requested:
-                    raise
+            try: self.bridge.call.emit(lambda:done(result,error))
+            except RuntimeError: pass  # Qt may already have destroyed the receiver.
         threading.Thread(target=job,daemon=True).start()
 
     def boot(self):
@@ -284,7 +279,6 @@ class App(QMainWindow):
         search=self.search.text().casefold().strip(); scrollbar=self.list.verticalScrollBar(); scroll=scrollbar.value(); self.list.clear()
         for r in items:
             srv=r[3]; name=str(srv.get('name','')); kind=str(srv.get('out',{}).get('type',''))
-            if cm.uses_xhttp(srv): kind += ' · XHTTP'
             if search and search not in (name+' '+kind+' '+r[1]).casefold(): continue
             ident=(r[0],fingerprint(srv)); meta=self.metadata(r,ident==selected)
             it=QListWidgetItem(name); it.setData(Qt.ItemDataRole.UserRole,r); it.setData(Qt.ItemDataRole.UserRole+1,meta); it.setToolTip(meta.get('error') or f'{r[1]} · {kind.upper()}'); self.list.addItem(it)
@@ -330,7 +324,7 @@ class App(QMainWindow):
         text=str(text).strip()
         if not text or self.quit_requested: return
         urls=[]; local=[]
-        if text.startswith(('{','[')) or '://' not in text or re.search(r'(?im)^\s*<ca>\s*$', text): local=[text]
+        if text.startswith(('{','[')) or '://' not in text: local=[text]
         else:
             for line in text.splitlines():
                 line=line.strip()
@@ -383,41 +377,39 @@ class App(QMainWindow):
             if not quiet: dialog(self,'Подписки','Обновление уже выполняется.')
             if then: then()
             return
-        cancel=self.sub_cancel
+        if self.quit_requested: return
         self.sub_busy=True; self.info.setText('Загрузка подписок…')
+        cancel=self.sub_cancel=threading.Event()
         def one(u):
+            if cancel.is_set(): return
             try:
-                if cancel.is_set(): return None
-                title,info,servers=fetch_sub(u,cancel)
-                if cancel.is_set(): return None
+                title,info,servers=fetch_sub(u)
+                if cancel.is_set(): return
                 if not any(valid(s) for s in servers):
                     old=self.db.q('SELECT servers FROM subs WHERE url=?',u)
                     if old:
                         prior=[s for s in json.loads(old[0][0]) if valid(s)]
                         servers=prior+servers
                         if prior: info=(info+' · ' if info else '')+'Сохранены прежние ключи'
+                if cancel.is_set(): return
                 self.db.save_sub(u,title,info,servers); return None
             except Exception as e: return str(e)
         def work():
-            from queue import SimpleQueue, Empty
-            pending = SimpleQueue()
-            for url in urls:
-                pending.put(url)
-            errors = []
+            # Subscription downloads must not hold CPython's executor shutdown open.
+            # All threads here are daemon threads; only VPN lifecycle work is joined on exit.
+            pending=Queue(); results=Queue()
+            for u in urls: pending.put(u)
             def worker():
                 while not cancel.is_set():
-                    try:
-                        url = pending.get_nowait()
-                    except Empty:
-                        break
-                    error = one(url)
-                    if error:
-                        errors.append(error)
-            threads = [threading.Thread(target=worker, daemon=True) for _ in range(min(4, len(urls)))]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
+                    try: u=pending.get_nowait()
+                    except Empty: return
+                    error=one(u)
+                    if error: results.put(error)
+            workers=[threading.Thread(target=worker,daemon=True) for _ in range(min(4,len(urls)))]
+            for t in workers: t.start()
+            for t in workers: t.join()
+            errors=[]
+            while not results.empty(): errors.append(results.get_nowait())
             return errors
         def done(errors,error):
             self.sub_busy=False
@@ -439,16 +431,14 @@ class App(QMainWindow):
             if not quiet: dialog(self,'Пинг','Ядро не готово или включена аварийная блокировка. Снимите блокировку кнопкой питания.')
             return
         servers=[r[3] for r in self.records if valid(r[3])]
-        if servers and all(s['out']['type'] == 'openvpn' for s in servers):
-            if not quiet: dialog(self, 'OpenVPN', 'Выберите профиль и нажмите подключение. Проверка OpenVPN требует системного туннеля.')
-            return
         if not servers:
             if not quiet: self.go(1); dialog(self,'Серверы','Нет поддерживаемых ключей. Добавьте подписку.')
             return
         self.ping_busy=True; self.ping_cancel=threading.Event(); self.ping_btn.setEnabled(False); self.best_btn.setEnabled(False); self.ping_btn.setText('Проверка…'); self.best_btn.setText('Измерение задержки…')
         def done(result,error):
             self.ping_busy=False; self.ping_btn.setEnabled(True); self.best_btn.setEnabled(True); self.ping_btn.setText('Пинг'); self.best_btn.setText('Подключить лучший сервер')
-            if self.quit_requested: self.maybe_quit(); return
+            if self.quit_requested:
+                self.cleanup_probes=bool(error); self.maybe_quit(); return
             if error:
                 if not quiet: dialog(self,'Пинг',error)
                 return
@@ -491,6 +481,20 @@ class App(QMainWindow):
         if not valid(record[3]): self.go(1); dialog(self,'Ошибка конфигурации',record[3].get('error','Некорректный ключ')); return
         try: opts=self.options()
         except ValueError as e: dialog(self,'Маршрутизация',str(e)); return
+        credentials=None
+        protocol=record[3].get('out',{}).get('type')
+        if protocol=='openvpn':
+            if not opts[0] or opts[1] or opts[2] or opts[3]:
+                dialog(self,'OpenVPN','Для OpenVPN включите TUN и отключите обход RU/доменов и блокировку рекламы. DNS берётся из профиля.'); return
+            if record[3]['out'].get('requires_auth'):
+                if from_failure: return
+                user,ok=QInputDialog.getText(self,'OpenVPN','Логин:')
+                if not ok: return
+                password,ok=QInputDialog.getText(self,'OpenVPN','Пароль:',QLineEdit.EchoMode.Password)
+                if not ok: return
+                credentials=(user,password)
+        if protocol=='xhttp' and opts[0]:
+            dialog(self,'XHTTP','XHTTP в этой версии работает только в режиме системного прокси.'); return
         was_protected=self.state==2 or self.blocked or from_failure; was_blocked=self.blocked; old=self.active
         kill=bool(self.db.get('kill',False)); failover=bool(self.db.get('failover',False)); self.busy=True; self.core.cancel.clear(); self.set_state(1)
         candidates=[record]
@@ -499,26 +503,17 @@ class App(QMainWindow):
             if from_failure and old: seen.add(fingerprint(old[3]))
             for r in self.rank():
                 k=fingerprint(r[3])
-                if valid(r[3]) and k not in seen:
+                if valid(r[3]) and k not in seen and r[3].get('out',{}).get('type') not in ('openvpn','xhttp'):
                     candidates.append(r); seen.add(k)
                     if len(candidates)>=4: break
-        auth = None
-        if record[3].get('out', {}).get('type') == 'openvpn' and 'auth-user-pass' in record[3]['out']['profile'].splitlines():
-            login, ok = QInputDialog.getText(self, 'OpenVPN', 'Имя пользователя')
-            if ok:
-                password, ok = QInputDialog.getText(self, 'OpenVPN', 'Пароль', QLineEdit.EchoMode.Password)
-            if not ok:
-                self.busy=False
-                self.set_state(3 if was_blocked else 2 if self.core.alive() else 0)
-                return
-            auth = (login, password)
         def work():
             if was_blocked: cm.firewall(False)
             errors=[]; bad={}
             for r in candidates:
                 if self.core.cancel.is_set(): break
                 try:
-                    generation=self.core.start(dict(r[3], _auth=auth) if auth and r is record else r[3],*opts); return (r,generation,False,errors,bad)
+                    srv=dict(r[3],_ovpn_credentials=credentials) if r is record and credentials is not None else r[3]
+                    generation=self.core.start(srv,*opts); return (r,generation,False,errors,bad)
                 except Exception as e:
                     err=str(e); errors.append(str(r[3].get('name','Сервер'))+': '+err[:1100])
                     if err.startswith('sing-box check:'): bad[fingerprint(r[3])]=err
@@ -529,6 +524,7 @@ class App(QMainWindow):
             return (None,None,locked,errors,bad)
         def done(result,error):
             self.busy=False
+            if self.quit_requested: self.maybe_quit(); return
             if error:
                 self.blocked=was_blocked; self.set_state(3 if self.blocked else 0); self.active=None
                 if not self.quit_requested: dialog(self,'Подключение',error)
@@ -536,7 +532,7 @@ class App(QMainWindow):
             used,generation,locked,errors,bad=result; self.blocked=locked; self.probe_errors.update(bad); self.db.set('blocked',locked)
             if used:
                 self.active=used; self.choose(used); self.since=time.monotonic(); self.speed=(0,0); self.last_traffic=0.; self.graph.clear(); self.next_health=time.monotonic()+45
-                self.db.set('proxy_on',self.core.proxy_owned); self.set_state(2,'Активен '+('OpenVPN · TUN' if self.core.native else 'TUN' if opts[0] else 'системный прокси'))
+                self.db.set('proxy_on',not opts[0]); self.set_state(2,'Активен '+('TUN' if opts[0] else 'системный прокси'))
                 if not self.quit_requested:
                     threading.Thread(target=self.core.traffic,args=(lambda d,u:self.bridge.traffic.emit(generation,d,u),generation),daemon=True).start()
             else:
@@ -556,6 +552,7 @@ class App(QMainWindow):
             if was_blocked: cm.firewall(False)
         def done(_,error):
             self.busy=False
+            if self.quit_requested: self.maybe_quit(); return
             if error:
                 self.set_state(3 if was_blocked else 2 if self.core.alive() else 0,'Ошибка отключения');
                 if not self.quit_requested: dialog(self,'Отключение',error)
@@ -576,7 +573,9 @@ class App(QMainWindow):
             except Exception as e: errors.append(str(e))
             return locked,errors
         def done(result,error):
-            self.busy=False; locked,errors=result or (False,[error]); self.blocked=locked; self.speed=(0,0); self.since=0.; self.db.set('proxy_on',False); self.db.set('blocked',locked)
+            self.busy=False
+            if self.quit_requested: self.maybe_quit(); return
+            locked,errors=result or (False,[error]); self.blocked=locked; self.speed=(0,0); self.since=0.; self.db.set('proxy_on',False); self.db.set('blocked',locked)
             self.set_state(3 if locked else 0); self.active=old if locked else None; self.render_servers()
             if self.quit_requested: self.maybe_quit(); return
             self.tray.showMessage('ГАЗЯВА VPN','Интернет заблокирован после сбоя' if locked else 'Соединение потеряно')
@@ -629,7 +628,7 @@ class App(QMainWindow):
         if self.blocked: raise RuntimeError('Снимите аварийную блокировку для сетевых инструментов')
         if self.state!=0:
             if self.state!=2 or not self.core.alive(): raise RuntimeError('Соединение не готово для проверки')
-            if not self.core.native:
+            if self.core.native_vpn is None:
                 with cm.proxy_request(cm.PORT,url,25) as r: return r.read()
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(url,headers={'User-Agent':'GAZYAVA-VPN/2.4.0'}),timeout=25) as r: return r.read()
 
@@ -650,14 +649,10 @@ class App(QMainWindow):
         else: self.result.setText('Лог появится после запуска ядра.')
 
     def apply_promo(self):
-        code = self.promo_input.text()
+        try: self.promo_status.setText(self.promos.apply(self.promo_input.text()))
+        except Exception as e: self.promo_status.setText('Ошибка эффекта: '+str(e)[:200])
         self.promo_input.clear()
-        if self.promos.recognizes(code):
-            self.promo_window.close()
-            self.promos.apply(code)
-        else:
-            self.promo_status.setText('Промокод не найден')
-    def reset_promos(self): self.promos.reset()
+    def reset_promos(self): self.promos.reset(); self.promo_status.setText('Эффекты сброшены')
 
     def check_update(self,manual=False):
         if self.update_busy or self.quit_requested: return
@@ -672,7 +667,7 @@ class App(QMainWindow):
 
     def offer(self,release):
         tag,url,digest,notes=release
-        if not dialog(self,'Обновление',f'Доступна версия {tag}\n\n{notes[:600]}\n\nУстановить?',True,'Установить','Позже'): return
+        if not dialog(self,'Обновление',f'Доступна версия {tag}\n\n{notes[:600]}\n\nУстановить?',True,'Установить','Позже') or self.quit_requested: return
         self.update_busy=True; self.result.setText('Скачивание обновления…')
         def done(new,error):
             self.update_busy=False
@@ -681,46 +676,77 @@ class App(QMainWindow):
             self.update_pending=new; self.quit()
         self.bg(lambda:updater.download(url,digest),done)
 
-    def minimize_window(self):
-        if self.db.get('tray', False) and self.tray.isVisible():
-            self.hide()
-        else:
-            self.showMinimized()
-
-    def closeEvent(self, e):
-        if self.exit_ready:
+    def closeEvent(self,e):
+        if self.allow_close:
             e.accept()
             return
-        e.ignore()
+        e.ignore()  # only while asynchronous network cleanup is pending
         self.quit()
 
     def quit(self):
         if self.quit_requested: return
-        self.quit_requested=True; self.sub_cancel.set(); self.promos.reset(); self.core.cancel.set(); self.ping_cancel.set(); self.set_state(1,'Отключение и выход…'); self.power.setEnabled(False); self.maybe_quit()
+        self.quit_requested=True
+        if hasattr(self,'promos'): self.promos.extra.stop()
+        self.core.cancel.set(); self.ping_cancel.set(); self.sub_cancel.set()
+        self.tick_timer.stop(); self.refresh_timer.stop()
+        # Reject existing dialogs (including modal exec loops) before exiting.
+        # Do not activate, reset or otherwise change the user's promo handlers.
+        for child in self.findChildren(QDialog):
+            if child.isVisible(): child.reject()
+        self.go(0); self.set_state(1,'Отключение и выход…'); self.power.setEnabled(False)
+        self.root.setEnabled(False)
+        self.maybe_quit()
+
+    def resume_after_exit_error(self):
+        self.quit_requested=False; self.quitting=False; self.allow_close=False
+        self.root.setEnabled(True); self.power.setEnabled(True)
+        self.tick_timer.start(1000); self.refresh_timer.start(6*3600*1000)
+        self.set_state(3 if self.blocked else 2 if self.core.alive() else 0)
+        if QSystemTrayIcon.isSystemTrayAvailable(): self.tray.show()
+        self.show_window()
+
+    def finish_exit(self,code=0):
+        self.allow_close=True
+        self.tick_timer.stop(); self.refresh_timer.stop(); self.tray.hide()
+        self.close()  # the final close event must be accepted
+        if self.lock is not None: self.lock.unlock()
+        # This callback is dispatched on the GUI thread. Unlike quit(), exit()
+        # cannot be vetoed by another window's closeEvent.
+        QApplication.exit(code)
 
     def maybe_quit(self):
         if not self.quit_requested or self.quitting or self.busy or self.boot_busy or self.ping_busy: return
         self.quitting=True
         def work():
-            self.core.stop(); cm.firewall(False)
+            # Always try to restore the firewall even if core/proxy shutdown fails.
+            try:
+                self.core.stop()
+                if self.cleanup_probes: cm.cleanup_orphans()
+            finally: cm.firewall(False)
         def done(_,error):
             if error:
-                self.sub_cancel=threading.Event(); self.quit_requested=False; self.quitting=False; self.power.setEnabled(True); self.set_state(3 if self.blocked else 2 if self.core.alive() else 0); self.show_window()
+                self.resume_after_exit_error()
                 if dialog(self,'Ошибка завершения',error+'\n\nПри выходе сетевые настройки могут остаться изменёнными. Выйти всё равно?',True,'Выйти','Остаться'):
-                    self.exit_ready=True; self.tray.hide(); self.lock.unlock(); QApplication.quit()
+                    self.quit_requested=True; self.quitting=True; self.finish_exit(1)
                 return
-            self.db.set('blocked',False); self.db.set('proxy_on',False); self.tray.hide(); self.lock.unlock()
+            self.blocked=False; self.active=None; self.cleanup_probes=False
+            try:
+                self.db.set('blocked',False); self.db.set('proxy_on',False)
+            except Exception as e:
+                # Network cleanup succeeded; a storage error must not veto exit.
+                if sys.stderr is not None: print('Shutdown state save:',e,file=sys.stderr)
             if self.update_pending:
+                if self.lock is not None: self.lock.unlock()
                 try: updater.apply(self.update_pending)
                 except Exception as e:
-                    self.lock.tryLock(100); self.sub_cancel=threading.Event(); self.update_pending=None; self.quit_requested=False; self.quitting=False; self.blocked=False; self.active=None; self.power.setEnabled(True); self.set_state(0); self.tray.show(); self.show_window(); dialog(self,'Обновление',str(e)); return
-            self.exit_ready=True
-            QApplication.quit()
+                    if self.lock is not None: self.lock.tryLock(100)
+                    self.update_pending=None; self.resume_after_exit_error(); dialog(self,'Обновление',str(e)); return
+            self.finish_exit()
         self.bg(work,done)
 
     def session_end(self,_manager):
         # Windows is already ending the user's session; restore only our own settings.
-        self.sub_cancel.set(); self.core.cancel.set(); self.ping_cancel.set()
+        self.core.cancel.set(); self.ping_cancel.set(); self.sub_cancel.set()
         try:
             self.core.stop(); cm.firewall(False); self.db.set('blocked',False); self.db.set('proxy_on',False)
         except Exception:
@@ -728,10 +754,6 @@ class App(QMainWindow):
 
 
 def main():
-    if '--version' in sys.argv:
-        if sys.stdout:
-            print(updater.VERSION)
-        return 0
     if os.name!='nt':
         print('GAZYAVA VPN поддерживает только Windows.',file=sys.stderr); return 1
     app=QApplication(sys.argv); app.setApplicationName('GAZYAVA VPN'); app.setStyle('Fusion'); app.setQuitOnLastWindowClosed(False)

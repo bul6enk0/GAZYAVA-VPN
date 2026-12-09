@@ -1,9 +1,9 @@
-"""Local audiovisual experiences. No external audio uploads or OS shutdown."""
+"""Local audiovisual experiences. No external audio uploads."""
 import math, time, random
 from audio_fx import synth, hard_tune, convert
 from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF, QUrl, QByteArray, QBuffer, QIODevice
 from PyQt6.QtGui import QPainter, QColor, QPen, QPixmap, QImage, QLinearGradient, QImageReader
-from PyQt6.QtWidgets import QWidget, QLabel, QPushButton, QHBoxLayout, QColorDialog, QFileDialog
+from PyQt6.QtWidgets import QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QDialog, QColorDialog, QFileDialog
 from PyQt6.QtMultimedia import QAudioFormat, QAudioSink, QAudioSource, QMediaDevices
 from PyQt6.QtNetwork import QNetworkRequest, QNetworkReply
 from theme import button, label
@@ -45,14 +45,19 @@ class Drawing(QWidget):
 
 class Cinematic(QWidget):
     def __init__(self,kind,parent=None):
-        super().__init__(parent); self.kind=kind; self.setFixedSize(320,220); self.phase=0; self.photo=QImage(); self.grey=QImage(); self.started=None if kind=='posha' else time.monotonic(); self.timer=QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(33)
+        super().__init__(parent); self.kind=kind
+        if kind!='posha': self.setFixedSize(320,220)
+        self.phase=0; self.photo=QImage(); self.grey=QImage(); self.started=None if kind=='posha' else time.monotonic(); self.timer=QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(33)
     def tick(self):
         if self.started is not None: self.phase=time.monotonic()-self.started
         self.update()
     def set_photo(self,im):
         self.photo=im; self.grey=im.convertToFormat(QImage.Format.Format_Grayscale8); self.started=time.monotonic()
     def paintEvent(self,e):
-        p=QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing); g=QLinearGradient(0,0,320,220); g.setColorAt(0,QColor('#28344a')); g.setColorAt(1,QColor('#080b12')); p.fillRect(self.rect(),g)
+        p=QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self.kind=='posha':
+            self.paint_posha(p); return
+        g=QLinearGradient(0,0,320,220); g.setColorAt(0,QColor('#28344a')); g.setColorAt(1,QColor('#080b12')); p.fillRect(self.rect(),g)
         if self.kind=='city':
             p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor('#d2b69a')); p.drawEllipse(238,24,39,39)
             for i in range(24):
@@ -67,13 +72,23 @@ class Cinematic(QWidget):
             p.setPen(QColor('#e5e7eb')); p.drawText(self.rect().adjusted(10,0,-10,-12),Qt.AlignmentFlag.AlignBottom|Qt.AlignmentFlag.AlignLeft,'ВЛАДИВОСТОК  /  43° N')
         elif self.kind=='vultures':
             p.setPen(QPen(QColor('#d2bda5'),2)); p.setBrush(Qt.BrushStyle.NoBrush); p.drawEllipse(130,20,60,60); p.drawLine(134,49,160,65); p.drawLine(160,65,186,49); p.drawLine(160,65,160,78); p.setPen(QColor('#e8e3da')); font=p.font(); font.setPixelSize(40); font.setBold(True); p.setFont(font); p.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,'VULTURES'); p.setPen(QPen(QColor('#b6a48e'),2)); p.drawLine(38,150,282,150)
-        else:
-            if not self.photo.isNull():
-                scaled=self.photo.scaled(self.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation); x=(320-scaled.width())//2; y=(220-scaled.height())//2; p.drawImage(x,y,scaled)
-                p.setOpacity(min(1,self.phase/4)); p.drawImage(x,y,self.grey.scaled(scaled.size(),Qt.AspectRatioMode.IgnoreAspectRatio,Qt.TransformationMode.SmoothTransformation)); p.setOpacity(1)
+    def paint_posha(self,p):
+        w,h=self.width(),self.height()
+        p.fillRect(self.rect(),QColor('black'))
+        if not self.photo.isNull():
+            factor=min(w/self.photo.width(),h/self.photo.height())
+            dw,dh=self.photo.width()*factor,self.photo.height()*factor
+            target=QRectF((w-dw)/2,(h-dh)/2,dw,dh)
+            source=QRectF(self.photo.rect())
+            p.drawImage(target,self.photo,source)
+            p.setOpacity(min(1,self.phase/4)); p.drawImage(target,self.grey,source); p.setOpacity(1)
             p.fillRect(self.rect(),QColor(0,0,0,min(235,int(self.phase*19))))
-            if self.phase>=5:
-                p.setPen(QColor('white')); font=p.font(); font.setPixelSize(45); p.setFont(font); p.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,str(max(0,10-int(self.phase))))
+        if self.phase>=5:
+            count=str(max(0,math.ceil(10-self.phase)))
+            font=p.font(); font.setPixelSize(max(64,min(180,int(h*.16)))); font.setBold(True); p.setFont(font)
+            p.setPen(QColor(0,0,0,200)); p.drawText(self.rect().translated(2,3),Qt.AlignmentFlag.AlignCenter,count)
+            p.setPen(QColor('#ffffff')); p.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,count)
+
 
 class Extra:
     def __init__(self,owner): self.o=owner; self.audio=None; self.token=0
@@ -98,8 +113,32 @@ class Extra:
             for name,fn in [('Цвет',canvas.choose),('Очистить',canvas.clear),('PNG',canvas.save)]: r.addWidget(button(name,fn))
             l.addLayout(r); o.show(d); return
         if kind=='voice': self.voice(); return
-        d,l=o.card({'city':'Владивосток','vultures':'VULTURES','posha':'POSHA'}[kind]); scene=Cinematic(kind,d); l.addWidget(scene); status=label('','muted',True); status.setWordWrap(True); l.addWidget(status); l.addWidget(button('Закрыть',d.close)); o.show(d)
+        if kind=='posha':
+            if not o.confirm_shutdown(): return
+            d=QDialog(o.window)
+            d.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            d.setWindowFlags(Qt.WindowType.Dialog|Qt.WindowType.FramelessWindowHint)
+            d.setWindowModality(Qt.WindowModality.ApplicationModal)
+            d.setStyleSheet('QDialog {background:#000;}')
+            layout=QVBoxLayout(d); layout.setContentsMargins(0,0,0,0); layout.setSpacing(0)
+            scene=Cinematic(kind,d); layout.addWidget(scene,1)
+            # Controls are painted over the scene, not beside the photograph.
+            overlay=QVBoxLayout(scene); overlay.setContentsMargins(24,18,24,24)
+            status=QLabel('Загрузка изображения…',scene); status.setWordWrap(True)
+            status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            status.setStyleSheet('color:white;background:rgba(0,0,0,165);border-radius:8px;padding:12px;font-size:15px;')
+            overlay.addWidget(status,0,Qt.AlignmentFlag.AlignHCenter); overlay.addStretch(1)
+            cancel=QPushButton('Отмена выключения  /  Esc',scene)
+            cancel.setStyleSheet('QPushButton {color:white;background:rgba(0,0,0,175);border:1px solid #888;border-radius:12px;padding:12px 24px;font-size:15px;} QPushButton:hover {background:#343943;}')
+            cancel.clicked.connect(d.reject); overlay.addWidget(cancel,0,Qt.AlignmentFlag.AlignHCenter)
+            o.dialogs.append(d); d.destroyed.connect(lambda *_:o.dialogs.remove(d) if d in o.dialogs else None)
+            screen=o.window.screen()
+            if screen: d.setGeometry(screen.geometry())
+            d.showFullScreen(); d.raise_(); d.activateWindow(); cancel.setFocus()
+        else:
+            d,l=o.card({'city':'Владивосток','vultures':'VULTURES'}[kind]); scene=Cinematic(kind,d); l.addWidget(scene); status=label('','muted',True); status.setWordWrap(True); l.addWidget(status); l.addWidget(button('Закрыть',d.close)); o.show(d)
         d.finished.connect(lambda _:self.stop())
+        d.finished.connect(lambda _:scene.timer.stop())
         if kind!='posha' and o.window.db.get('promo_sound',True): self.sound(True,10)
         if kind=='vultures': return
         url=('https://bul6enko.s-ul.eu/EZHvKkaL' if kind=='posha' else 'https://thumb.wikimedia.org/wikipedia/commons/thumb/d/dd/Vladivostok_Golden_bridge_night.jpg/960px-Vladivostok_Golden_bridge_night.jpg')
@@ -120,16 +159,26 @@ class Extra:
                     status.setText('Стилизованная панорама Владивостока'); return
                 buf=QBuffer(); buf.setData(QByteArray(bytes(data))); buf.open(QIODevice.OpenModeFlag.ReadOnly); reader=QImageReader(buf); size=reader.size()
                 if not size.isValid() or size.width()*size.height()>20_000_000: status.setText('Изображение слишком большое или не поддерживается'); return
-                reader.setScaledSize(size.scaled(640,440,Qt.AspectRatioMode.KeepAspectRatio)); im=reader.read()
+                reader.setAutoTransform(True)
+                if kind=='posha':
+                    # Decode close to the screen resolution instead of a 640px preview.
+                    screen=d.screen(); ratio=screen.devicePixelRatio() if screen else 1
+                    # Preserve detail and orientation; never upscale at decode time.
+                    max_side=max(1920,min(4096,int(max(scene.width(),scene.height())*ratio)))
+                    if max(size.width(),size.height())>max_side:
+                        reader.setScaledSize(size.scaled(max_side,max_side,Qt.AspectRatioMode.KeepAspectRatio))
+                else: reader.setScaledSize(size.scaled(640,440,Qt.AspectRatioMode.KeepAspectRatio))
+                im=reader.read()
                 if im.isNull(): status.setText('Не удалось декодировать изображение'); return
                 scene.set_photo(im)
                 if kind=='posha':
-                    status.setText('');
+                    status.hide()
                     if o.window.db.get('promo_sound',True): self.sound(True,10)
-                    timer=QTimer(d); timer.setSingleShot(True)
+                    timer=QTimer(d); timer.setSingleShot(True); timer.setTimerType(Qt.TimerType.PreciseTimer)
                     def finish():
-                        d.close(); o.scene('shutdown',4)
-                    timer.timeout.connect(finish); timer.start(10000); d._ending=timer
+                        if closed[0] or not d.isVisible() or o.window.quit_requested: return
+                        d.accept(); o.shutdown_windows()
+                    timer.timeout.connect(finish); d.finished.connect(lambda _:timer.stop()); timer.start(10000); d._ending=timer
             finally: reply.deleteLater()
         def cleanup(*_):
             closed[0]=True

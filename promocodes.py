@@ -1,5 +1,9 @@
-"""Local, reversible visual Easter eggs; no destructive OS actions or payments."""
+"""Local audiovisual Easter eggs and user-confirmed Windows power-off."""
 import math
+import os
+import subprocess
+import sys
+from pathlib import Path
 import random
 import time
 from urllib.parse import quote
@@ -8,7 +12,7 @@ from PyQt6.QtCore import (Qt, QObject, QTimer, QPointF, QRectF, QUrl, QPropertyA
 from PyQt6.QtGui import (QColor, QPainter, QRadialGradient, QPainterPath, QPen, QPolygonF, QFont, QPixmap,
                          QDesktopServices, QImageReader)
 from PyQt6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                             QGraphicsOpacityEffect)
+                             QGraphicsOpacityEffect, QMessageBox)
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from promo_extra import Extra, ALIASES as EXTRA_ALIASES
 from theme import Shell, button, label, painter, rounded, color
@@ -102,7 +106,7 @@ class Scene(QWidget):
     def __init__(self,parent,kind,duration):
         super().__init__(parent); self.kind=kind; self.duration=duration; self.started=time.monotonic(); self.t=0
         self.setGeometry(parent.rect()); self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.interactive=kind in ('bios','shutdown'); self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,not self.interactive)
+        self.interactive=kind == 'bios'; self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,not self.interactive)
         if self.interactive: self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.rng=random.Random(331); self.particles=[(self.rng.random(),self.rng.random(),self.rng.random(),self.rng.randint(0,5)) for _ in range(64)]
         self.timer=QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(33)
@@ -125,7 +129,7 @@ class Scene(QWidget):
             glow=QRadialGradient(QPointF(w*.5,h*.43),max(w,h)*.75)
             glow.setColorAt(0,QColor(75,90,120,58)); glow.setColorAt(.55,QColor(12,16,25,100)); glow.setColorAt(1,QColor(5,7,12,175))
             p.fillRect(self.rect(),glow)
-        if k in ('bios','shutdown'):
+        if k=='bios':
             self.system_scene(p,w,h,t,k); return
         if k=='blackout':
             v=(.22 if .28<t<.42 else min(1,t*3)) if t<.66 else 1 if t<self.duration-.4 else (self.duration-t)*2.5
@@ -200,12 +204,6 @@ class Scene(QWidget):
                 text(p,x-18,y+68,36,26,str(i+1),14,'#b3c3f0',True,True)
             text(p,0,h*.25,w,45,'Столбы ЛЭП: '+str(n),22,'#ffffff',True,True)
     def system_scene(self,p,w,h,t,k):
-        if k=='shutdown':
-            p.fillRect(self.rect(),QColor('#111b2c')); text(p,20,h*.38,w-40,65,'Завершение работы',25,'#edf4ff',True)
-            text(p,20,h*.5,w-40,50,'Имитация • компьютер не выключается',12,'#9eadc5')
-            for i in range(8):
-                a=i*math.tau/8+t*4; c=QColor('#c7d8f6'); c.setAlpha(45+i*25); p.setBrush(c); p.setPen(Qt.PenStyle.NoPen); p.drawEllipse(QPointF(w/2+math.sin(a)*21,h*.34+math.cos(a)*21),3,3)
-            text(p,0,h-45,w,25,'Esc или клик — вернуться',10,'#9eadc5'); return
         p.fillRect(self.rect(),QColor('#172a8b')); box(p,9,10,w-18,h-20,'#a9b5c7',0,'#eaf0f9'); box(p,12,13,w-24,38,'#263f9d',0)
         text(p,12,13,w-24,38,'GAZYAVA BIOS UTILITY',14,'#ffffff',True,True)
         lines=['Main     Advanced     Boot     Exit','', 'System Information','Processor: GAZYAVA CORE','Memory:  640 KB (шутка)','VPN Core: sing-box 1.12.12','Secure Boot: MEME MODE','', 'No system settings were changed.']
@@ -239,7 +237,7 @@ class Promocodes(QObject):
     def __init__(self,window,root,power,quit_fn):
         super().__init__(window); self.window=window; self.root=root; self.power=power; self.quit_fn=quit_fn; self.scenes=[]; self.dialogs=[]
         self.mark=Watermark(root); self.root.installEventFilter(self); self.place(); self.network=QNetworkAccessManager(self)
-        power.hair_painter=hair_painter; self.extra=Extra(self)
+        power.hair_painter=hair_painter; self.extra=Extra(self); self._shutdown_pending=False
     def place(self):
         self.mark.move(max(0,self.root.width()-self.mark.width()-14),max(0,self.root.height()-self.mark.height()-65))
         for scene in self.scenes: scene.setGeometry(self.root.rect())
@@ -310,25 +308,79 @@ class Promocodes(QObject):
             except (TypeError,RuntimeError): pass
             done()
         reply.readyRead.connect(read); reply.finished.connect(finish)
+    def confirm_shutdown(self):
+        if self.window.quit_requested or self._shutdown_pending: return False
+        if sys.platform != 'win32':
+            QMessageBox.warning(self.window,'Выключение Windows','Эта функция доступна только в Windows.')
+            return False
+        answer=QMessageBox.question(self.window,'Выключение компьютера',
+            'После обратного отсчёта Windows действительно выключится. Сохраните открытые документы. Продолжить?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def shutdown_windows(self):
+        if self.window.quit_requested or self._shutdown_pending or sys.platform != 'win32': return
+        self._shutdown_pending=True
+        def work():
+            # /t 0 deliberately avoids the implicit /f of a nonzero Windows timeout.
+            # The cancellable countdown is managed by Qt, not by shutdown.exe.
+            executable=Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32'/'shutdown.exe'
+            result=subprocess.run([str(executable),'/s','/t','0'],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8,
+                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            if result.returncode:
+                raise RuntimeError('shutdown.exe завершился с кодом '+str(result.returncode))
+        def done(_,error):
+            self._shutdown_pending=False
+            if error:
+                if not self.window.quit_requested:
+                    QMessageBox.warning(self.window,'Не удалось выключить компьютер',error)
+        self.window.bg(work,done)
+
+    def shutdown_countdown(self):
+        if not self.confirm_shutdown(): return
+        d,lay=self.card('Выключение компьютера','Windows будет выключена. Esc или кнопка отменят действие.')
+        counter=label('5','title'); counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        counter.setStyleSheet('font-size:48px;font-weight:700;color:#e07878;')
+        lay.addWidget(counter); lay.addWidget(button('Отмена',d.reject,'primary'))
+        d.setWindowModality(Qt.WindowModality.ApplicationModal)
+        deadline=time.monotonic()+5
+        timer=QTimer(d); timer.setTimerType(Qt.TimerType.PreciseTimer); timer.setInterval(50)
+        def tick():
+            if not d.isVisible() or self.window.quit_requested:
+                timer.stop(); return
+            left=deadline-time.monotonic()
+            if left>0:
+                counter.setText(str(math.ceil(left))); return
+            timer.stop(); d.accept(); self.shutdown_windows()
+        timer.timeout.connect(tick); d.finished.connect(lambda _:timer.stop())
+        self.show(d); timer.start()
+        if self.window.db.get('promo_sound',True): self.extra.sound(True,5)
+        d.finished.connect(lambda _:self.extra.stop())
+
     def upgrade(self):
-        d,lay=self.card('GAZYAVA • Upgrade','Шуточная рулетка без ставок. WIN — выход из VPN-клиента. LOSE — имитация выключения.')
+        d,lay=self.card('GAZYAVA • Upgrade','WIN — выход из VPN-клиента. LOSE — выключение Windows после подтверждения.')
         wheel=Roulette(d); lay.addWidget(wheel); status=label('50 / 50','muted',True); lay.addWidget(status)
         def ended(win):
-            status.setText('WIN • Приложение закроется' if win else 'LOSE • Завершение работы (имитация)')
+            status.setText('WIN • Приложение закроется' if win else 'LOSE • Выключение компьютера')
             def close_and_run():
+                if not d.isVisible() or self.window.quit_requested: return
                 d.close()
                 if win: self.quit_fn()
-                else: self.scene('shutdown',4)
+                else: self.shutdown_countdown()
             # Parent-owned timer cancels the effect if the user dismisses the card.
-            a=QTimer(d); a.setSingleShot(True); a.timeout.connect(close_and_run); a.start(1100)
+            a=QTimer(d); a.setSingleShot(True); a.timeout.connect(close_and_run); d.finished.connect(lambda _:a.stop()); a.start(1100)
         def start(): spin.setEnabled(False); wheel.spin(ended)
         spin=button('Крутить',start,'primary'); lay.addWidget(spin); self.show(d)
     def apply(self,code):
         kind=ALIASES.get(code.strip().casefold())
         if not kind: return 'Промокод не найден'
+        if kind=='shutdown':
+            self.shutdown_countdown(); return 'Промокод активирован'
         if kind in EXTRA_ALIASES.values():
             self.extra.play(kind); return 'Промокод активирован'
-        if self.window.db.get('promo_sound',True): self.extra.sound(kind in ('blackout','bios','shutdown'))
+        if self.window.db.get('promo_sound',True): self.extra.sound(kind in ('blackout','bios'))
         if kind=='watermark': self.mark.set_visible(True)
         elif kind=='unwatermark': self.mark.set_visible(False)
         elif kind=='hair': self.power.hair=not self.power.hair; self.power.update(); self.window.go(0)
@@ -338,5 +390,5 @@ class Promocodes(QObject):
         elif kind in ('improv','tiktok','note'): self.link(kind)
         elif kind=='citrus': self.image()
         elif kind=='upgrade': self.upgrade()
-        else: self.scene(kind,{'shutdown':4,'tractor':4.5,'fuggler':4.5,'blackout':2.8,'beads':5,'milk':4.5,'vip':4.5,'gold':5,'bios':None,'pylons':6.3,'jar':4.5}[kind])
+        else: self.scene(kind,{'tractor':4.5,'fuggler':4.5,'blackout':2.8,'beads':5,'milk':4.5,'vip':4.5,'gold':5,'bios':None,'pylons':6.3,'jar':4.5}[kind])
         return 'Промокод активирован'
